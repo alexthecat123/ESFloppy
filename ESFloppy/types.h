@@ -22,6 +22,7 @@
 #define DR1 21
 #define DR0 33
 #define LEFT 34
+#define LEFT_ALT 15
 #define SEL 35
 #define RIGHT 36
 #define FPGA_3 37

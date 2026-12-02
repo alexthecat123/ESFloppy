@@ -134,6 +134,7 @@ inline void initPins() {
     pinMode(DR0, INPUT);
     //setParallelDir(0); // Set the FPGA bus to input mode
     pinMode(LEFT, INPUT_PULLUP);
+    pinMode(LEFT_ALT, INPUT_PULLUP);
     pinMode(SEL, INPUT_PULLUP);
     pinMode(RIGHT, INPUT_PULLUP);
     pinMode(PWM, INPUT);

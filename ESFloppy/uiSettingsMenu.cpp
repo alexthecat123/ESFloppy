@@ -36,6 +36,35 @@ static void popMenu(); // Forward declaration of the popMenu function so that we
 
 static void drawAboutScreen(); // Forward declaration of drawAboutScreen for the menu items below
 
+static void saveAndReboot() {
+    const char* stage = "Open";
+    esp_err_t result = initConfig();
+    if (result == ESP_OK) {
+        result = writeConfig(configSettings, stage);
+    }
+    closeConfig();
+
+    if (result != ESP_OK) {
+        const char* title = "Save failed";
+        const char* name = esp_err_to_name(result);
+        const char* detail = strncmp(name, "ESP_ERR_NVS_", 12) == 0 ? name + 12 : name;
+        char message[32];
+        snprintf(message, sizeof(message), "%s: 0x%X", stage, static_cast<unsigned>(result));
+        Serial.printf("Settings %s failed: %s (0x%X)\n", stage, name, static_cast<unsigned>(result));
+        OLED.clearBuffer();
+        OLED.setContrast(255);
+        OLED.drawStr((OLED.getDisplayWidth() - OLED.getStrWidth(title)) / 2, 16, title);
+        OLED.drawStr((OLED.getDisplayWidth() - OLED.getStrWidth(message)) / 2, 32, message);
+        const auto detailWidth = OLED.getStrWidth(detail);
+        if (detailWidth <= OLED.getDisplayWidth()) {
+            OLED.drawStr((OLED.getDisplayWidth() - detailWidth) / 2, 48, detail);
+        }
+        OLED.sendBuffer();
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    ESP.restart();
+}
+
 // Start by making all of the MenuItems for the emulation mode submenu
 static const MenuItem emulationModeItems[] = {
     // Our first menu is a Menu_Action that just pops the current menu off the stack and returns to the previous one
@@ -62,8 +91,8 @@ static const MenuItem mainMenuItems[] = {
     {"Contrast", Menu_Numeric, &configSettings.brightness, 8, 255, 8, 0, nullptr, []() { OLED.setContrast(configSettings.brightness); }, nullptr},
     // The Menu_Toggle for screen dimming; just fill in the value pointer
     {"Screen Dim", Menu_Toggle, &configSettings.dimDisplay, 0, 0, 0, 0, nullptr, nullptr, nullptr},
-    // The Menu_Action for saving and rebooting; all we need is the function, which literally just saves the settings and then reboots
-    {"Save and Reboot", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { initConfig(); writeConfig(configSettings); closeConfig(); ESP.restart(); }},
+    // Save and verify the settings before rebooting
+    {"Save and Reboot", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, saveAndReboot},
     // A Menu_Action for exiting without saving; it just reboots without doing anything else
     {"Discard and Reboot", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { ESP.restart(); }},
     // And finally an About... item that shows the firmware version

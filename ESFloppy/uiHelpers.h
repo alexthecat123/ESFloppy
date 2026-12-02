@@ -39,6 +39,9 @@ extern U8G2_SH1106_128X64_NONAME_F_HW_I2C OLED;
 // This also accounts for auto-repeat so that if a button is held down, it will repeatedly return true for that button after a certain period
 void getButtonStates(bool buttonStates[3]);
 
+// Reads the raw active-low Left button from either supported pin
+bool leftPressed();
+
 // Returns the current state of the button given by button, but just its debounced level, not edges
 bool getButtonHeld(uint32_t button);
 

@@ -397,6 +397,10 @@ static const uint8_t fwSuccessIconBits[] = {
 // Whether each button is currently being held down, after accounting for debounce; used in getButtonStates and getButtonHeld
 static bool buttonHeld[3] = {false, false, false};
 
+bool leftPressed() {
+    return digitalRead(LEFT) == LOW || digitalRead(LEFT_ALT) == LOW;
+}
+
 // Reads the current state of the buttons and returns them in the buttonStates array
 // This also accounts for auto-repeat so that if a button is held down, it will repeatedly return true for that button after a certain period
 void getButtonStates(bool buttonStates[3]) {
@@ -407,10 +411,10 @@ void getButtonStates(bool buttonStates[3]) {
     static bool repeatAllowed[3] = {true, false, true}; // Whether we want to even allow auto-repeat for each button to begin with; yet for all but SEL
     bool currentStates[3]; // The current states of the buttons
 
-    // First, get the current state of each button; do this with a single REG_READ to save time
+    // Select and Right share the same GPIO input register.
     uint32_t gpio1Data = REG_READ(GPIO_IN1_REG);
     // Keep in mind that all buttons are active-low
-    currentStates[0] = !(gpio1Data & (1 << (LEFT - 32)));
+    currentStates[0] = leftPressed();
     currentStates[1] = !(gpio1Data & (1 << (SEL - 32)));
     currentStates[2] = !(gpio1Data & (1 << (RIGHT - 32)));
 

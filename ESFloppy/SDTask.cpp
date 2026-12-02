@@ -126,7 +126,7 @@ void attemptFirmwareUpdate() {
     // If so, then there's no need to update, so just return
     // Add an extra check too so that the user can override the version requirement if they hold LEFT and RIGHT at the same time
     // If they do, this, we ignore the version check and allow them to "upgrade" to the same version if they want to
-    if ((strncmp(header.versionString, FIRMWARE_VERSION, 8) == 0) && !((digitalRead(LEFT) == LOW) && (digitalRead(RIGHT) == LOW))) {
+    if ((strncmp(header.versionString, FIRMWARE_VERSION, 8) == 0) && !(leftPressed() && (digitalRead(RIGHT) == LOW))) {
         // If so, then there's no need to update, so return once again
         updateFile.close();
         return;
