@@ -17,6 +17,9 @@ static char debugString[MAX_DEBUG_STRING_LENGTH]; // A string buffer for sending
 // This is used to pad out each track with sync bytes so that the Lisa sees the revolution length it expects
 // Which doesn't matter for Sony, but does for Twiggy because it times the disk during formatting
 // Index 46 is the timing track at carriage position -1
+// The 341-0138-D ROM uses side 0 to do its timing track calibration
+// But the 341-0138-F ROM uses side 1 instead
+// I hope nobody ever uses the F ROM though; it shows up as Rev. 52 instead of 40 and it's horribly broken in a lot of ways
 uint32_t targetTrackLength[2][47] = {
     { // Side 0 (upper/rear head); carriage position holds track 45 - T
          11715,  11715,  11715,  11715,  12496,  12496, // Carriage 0-5, track 45-40
@@ -38,7 +41,7 @@ uint32_t targetTrackLength[2][47] = {
          13276,  13276,  13276,  13276,  13276,  12496, // Carriage 30-35, track 15-10
          12496,  12496,  12496,  12496,  12496,  12496, // Carriage 36-41, track 9-4
          11715,  11715,  11715,  11715,                 // Carriage 42-45, track 3-0
-         17178                                          // Carriage -1, the side of the timing track that gets 21 sectors
+         17266                                          // Carriage -1, the side of the timing track that gets 21 sectors
     }
 };
 
@@ -59,7 +62,7 @@ uint32_t sectorAccumulator[2] = {0, 0};
 // It checks if it's time to send out a new flux transition, and if so, it bit-bangs it out on the RDA pin
 // For the sake of speed, we don't return from here until the Lisa stops reading from the drive
 // We need speed here, so make sure to stick it in IRAM and optimize it as much as possible
-__attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackBufferGCR[2][22], volatile SdTaskInterface *sdTaskInterface, TrackParams* trackParams, BufferStatus* bufferStatus, DiskImageMetadata* metadata) {
+__attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSonyTwiggySector trackBufferGCR[2][22], volatile SdTaskInterface *sdTaskInterface, TrackParams* trackParams, BufferStatus* bufferStatus, DiskImageMetadata* metadata) {
     // Each bit time is 2us long; for a 1 bit, we send a falling edge at the start, followed by a rising edge 1us later
     // For a 0 bit, we just keep it high the whole time
 
@@ -112,8 +115,8 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackB
             currentSector = (currentSector + (inSectorIndex / BITS_PER_SECTOR)) % sectorsPerTrack[trackParams->side];
             inSectorIndex %= BITS_PER_SECTOR; // And then set the in-sector index to the appropriate spot within the new sector
             // And finally, update the buffer valid flag to reflect whether the track buffer is valid now that we're entering a new sector
-            // It's valid if all SD card ops have finished and the current drive owns the buffer
-            trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive);
+            // It's valid if all SD card ops have finished and the current drive/track owns the buffer
+            trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive) && (bufferStatus->bufferOwnerTrack == trackParams->currentTrack);
         }
         prevBitTime = currentTime; // And finally, update the previous time to now
     } else if (trackParams->trackChanged == true) {
@@ -144,8 +147,8 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackB
         // That's a huge waste of time, so instead start SEEK_LEADIN_SECTORS before sector 0 to give it time to get ready
         // On Sony we start right on sector 0 because the controller starts reading a lot faster
         // And remember that logical sectors differ from physical sectors, so we need to use our interleave LUT to convert between them
-        // Use getInterleaveTable to find out what interleave table to use for our disk metadata
-        InterleaveTable interleaveTable = getInterleaveTable(metadata, 0, true);
+        // Use getSonyTwiggyInterleaveTable to find out what interleave table to use for our disk metadata
+        InterleaveTable interleaveTable = getSonyTwiggyInterleaveTable(metadata, 0, true);
         uint32_t sector0Slot = 0;
         // And now scan through the interleave table to find out which slot sector 0 is in
         for (uint32_t i = 0; i < sectorsPerTrack[trackParams->side]; i++) {
@@ -163,8 +166,8 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackB
         paddingSync = false; // Get out of the padding state if we were previously in it
 
         // Update the buffer valid flag to reflect whether the track buffer is valid for the new track/drive
-        // It's valid if all SD card ops have finished and the current drive owns the buffer
-        trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive);
+        // It's valid if all SD card ops have finished and the current drive/track owns the buffer
+        trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive) && (bufferStatus->bufferOwnerTrack == trackParams->currentTrack);
 
         prevBitTime = currentTime; // Set the previous time to now
         trackParams->trackChanged = false; // Finally, mark that we've handled the track change
@@ -179,8 +182,9 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackB
             // We don't care about the low side select bit; we just need to make sure the high 3 bits {PH2, PH1, PH0} are 100
             // And we also need to be sure that LSTRB (PH3) isn't high; if it is, then we might miss a write to regs 0 or 1 which look like regs 8 and 9 in write mode
             // Also check WRQ and bail if it goes low; this means that a write just started and we need to go service it ASAP
+            // And we also obviously need to be sure that the drive is still enabled (DR1 low)
             uint32_t gpioIn = REG_READ(GPIO_IN_REG);
-            if (!(gpioIn & 1 << PH2 && !(gpioIn & 1 << PH1) && !(gpioIn & 1 << PH0)) || (gpioIn & 1 << PH3) || !(gpioIn & 1 << WRQ)) {
+            if (!(gpioIn & 1 << PH2 && !(gpioIn & 1 << PH1) && !(gpioIn & 1 << PH0)) || (gpioIn & 1 << PH3) || !(gpioIn & 1 << WRQ) || (gpioIn & 1 << DR1)) {
                 // If not, then return
                 return;
             }
@@ -242,7 +246,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackB
                     inSectorIndex = (sizeof(trackBufferGCR[0][0]) << 3) - (TWIGGY_SECTOR_LENGTH << 3);
                     currentSector = 0; // And currentSector too
                     // This is another opportunity for us to update the buffer valid flag since we just finished sending out a track's padding
-                    trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive);
+                    trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive) && (bufferStatus->bufferOwnerTrack == trackParams->currentTrack);
                 }
             }
         }
@@ -274,7 +278,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void transmitTrack(GcrSector trackB
             currentSector++;
             // Update the buffer valid flag to reflect whether the track buffer is now valid
             // It could've gone from invalid to valid if the SD task finished, or valid to invalid if buffer ownership changed
-            trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive);
+            trackBufferValid = sdTaskInterface->finished && !trackParams->pendingDispatch && (bufferStatus->bufferOwnerDrive == trackParams->drive) && (bufferStatus->bufferOwnerTrack == trackParams->currentTrack);
             if (currentSector >= sectorsPerTrack[trackParams->side]) {
                 currentSector = 0; // Or wrap back to sector 0 if we're at the end of the track
             }
@@ -334,14 +338,14 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR bool processRawWriteData(uint32_t r
 // This function gets called whenever the Lisa pulls WRQ low and starts writing data to the disk
 // Note that it's called receiveSector instead of receiveTrack because the Lisa only writes one sector at a time
 // This makes our life a LOT easier
-__attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackBufferGCR[2][22], volatile SdTaskInterface *sdTaskInterface, TrackParams* trackParams, BufferStatus* bufferStatus, DiskImageMetadata* metadata) {
+__attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSonyTwiggySector trackBufferGCR[2][22], volatile SdTaskInterface *sdTaskInterface, TrackParams* trackParams, BufferStatus* bufferStatus, DiskImageMetadata* metadata) {
     // The write process, despite sounding scary at first, is actually not too bad and looks like this:
         // 1. The Lisa lowers WRQ and starts sending valid data on WRD; each edge represents a 1, and the absence of an edge for 2us represents a 0
         // 2. The start of the data is the classic FF FF 3F CF F3 FC FF FF self-sync pattern, which we can safely ignore; we'll be fine even if we don't start sampling until midway through it
         // 3. After self-sync, the Lisa sends the D5 AA AD data prologue, which is our queue to start sampling
         // 4. Then we get sector_again, which we can use to determine which sector we're writing to
         // 5. Now we get our 699 bytes of GCR-encoded data, the 4-byte checksum, and the DE AA FF data epilogue, which gets cut off midway through the FF and we can ignore
-        // 6. That can all just go straight into a buffer, get copied into a DecodedSector struct, and then get written to the image file
+        // 6. That can all just go straight into a buffer, get copied into a DecodedSonyTwiggySector struct, and then get written to the image file
         // Notice that the header wasn't touched here at all; standard write ops completely ignore it
         // Format ops, on the other hand, overwrite BOTH the header and the data
         // A format works like this:
@@ -516,11 +520,18 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
                     // This points to data corruption, so there's no point in continuing to receive data
                     // Just return and let the Lisa retry the write if it feels like it
                     lastWriteWasHeader = false; // Make sure to reset this so that we don't try to use a header that's stale
-                    snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: More than 6us between edges on WRD! Time since last edge: %dus\n", (currTime - prevTime) / 240);
-                    debugPrint(debugString, strlen(debugString));
                     return;
                 }
             }
+        }
+        // We need to make sure that the disk is reset to sector 0 during a write to a 400K/800K header (a format op) so that the next read starts there
+        // Whenever a Mac/Lisa does a format op, it expects sector 0 to appear right after it finishes writing the last sector of the track
+        // And if that's not what it gets, a Mac retries a couple times and then gives up and fails the format
+        // A Lisa rewrites the track, shortening the inter-sector gap each time until it eventually succeeds, but we should still fix this there too
+        // So we need to bypass our catch-up logic and just reset to sector 0 whenever we see a header write on 400K/800K
+        if (writeState == HEADER && (metadata->driveType == Drive400 || metadata->driveType == Drive800)) {
+            // The easy way to do this is by just setting trackChanged to true
+            trackParams->trackChanged = true;
         }
         // Last but not least, we need to write out the data that we've received
         // If the SD card task is still busy, then we need to stash the data away for later
@@ -531,13 +542,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
             if (bufferStatus->stashCount >= 16) {
                 // If the stash is full, then we have a problem and need to return without doing anything else
                 lostSectorCount++;
-                snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: Sector stash overflow! Lost %d sectors so far.\n", lostSectorCount);
-                debugPrint(debugString, strlen(debugString));
                 return;
-            }
-            else if (bufferStatus->stashCount > 0) {
-                snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "Stash count: %d\n", bufferStatus->stashCount);
-                debugPrint(debugString, strlen(debugString));
             }
             // Go ahead and copy the data into the stash, remembering that it's a FIFO
             memcpy(sectorStash[stashHead].data, dataBuffer, 704);
@@ -565,8 +570,6 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
             // If not, skip it, move onto the next one, and increment the lost sector count since we just lost a sector
             if (sectorStash[stashTail].track != bufferStatus->bufferOwnerTrack || sectorStash[stashTail].drive != bufferStatus->bufferOwnerDrive) {
                 lostSectorCount++;
-                snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: Stash entry for track %d, drive %d doesn't match current track %d, drive %d! Lost %d sectors so far.\n", sectorStash[stashTail].track, sectorStash[stashTail].drive, bufferStatus->bufferOwnerTrack, bufferStatus->bufferOwnerDrive, lostSectorCount);
-                debugPrint(debugString, strlen(debugString));
                 bufferStatus->stashCount--; // Decrement the stash count to mark that we've lost one entry
                 stashTail = (stashTail + 1) % 16; // And move the tail to the next position
                 return; // And return so that we don't touch trackBufferGCR at all
@@ -574,7 +577,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
             // Otherwise, copy one stash entry per call to avoid blocking for too long; the loop will call us again to write the next one
             // Once again, remember that the stash is a FIFO; we need to write out the oldest entry first
             memcpy(dataBuffer, sectorStash[stashTail].data, 704); // Copy the oldest stash entry into the main data buffer
-            // And also restore writeState and gpioData from the stash entry so that we can write it to the proper GcrSector in trackBufferGCR
+            // And also restore writeState and gpioData from the stash entry so that we can write it to the proper GcrSonyTwiggySector in trackBufferGCR
             writeState = sectorStash[stashTail].state;
             gpioData = sectorStash[stashTail].gpio;
             bufferStatus->stashCount--; // Decrement the stash count to mark that we've written one entry
@@ -582,12 +585,12 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         }
     }
 
-    // Now that we have all of our header data or data data, we need write it to the proper GcrSector in trackBufferGCR
+    // Now that we have all of our header data or data data, we need write it to the proper GcrSonyTwiggySector in trackBufferGCR
     // Note that we DO NOT write it to the disk image file yet because it would take too long
     // That's handled when the Lisa seeks to another track, turns off the motor, or ejects the disk
     if (writeState == DATA) {
         // If this is a data write, then we need to copy sector_again, the data, and the checksum
-        // This is as easy as doing a memcpy into the proper GcrSector in trackBufferGCR, starting at the sector_again field
+        // This is as easy as doing a memcpy into the proper GcrSonyTwiggySector in trackBufferGCR, starting at the sector_again field
         uint32_t sectorNum = gcr_8to6[dataBuffer[0]]; // The first byte of the data buffer is the sector number (sector_again)
         // The side number is a little trickier; if the last write was a header, then we can read it from that header
         // And this is required during formats because HDS won't reflect the new side number during a format op
@@ -607,9 +610,9 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         } else {
             currentFormat = gcr_8to6[trackBufferGCR[0][0].format];
         }
-        // We don't have to do this manually anymore; now we have our fancy getInterleaveTable function that does it for us
+        // We don't have to do this manually anymore; now we have our fancy getSonyTwiggyInterleaveTable function that does it for us
         // False tells it to use the format from the currentFormat byte instead of the metadata
-        InterleaveTable interleaveTable = getInterleaveTable(metadata, currentFormat, false);
+        InterleaveTable interleaveTable = getSonyTwiggyInterleaveTable(metadata, currentFormat, false);
         // If we're doing a Twiggy timing track -1 write, then we need to use the prevSlot set by the last header to determine which slot to write to
         if (trackParams->currentTrack == -1 && lastWriteWasHeader) {
             slot = prevSlot[sideNum];
@@ -627,14 +630,12 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         lastWriteWasHeader = false;
         if (slot == 0xFFFFFFFF) {
             // If we didn't find a valid slot, then something went wrong (perhaps a corrupted header), so just abort
-            snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: Couldn't find a valid write slot for sector %d on side %d with format %d\n", sectorNum, sideNum, currentFormat);
-            debugPrint(debugString, strlen(debugString));
             return;
         } else if (slot >= 22) {
             return; // If the slot is greater than 22, then it's out of bounds of trackBufferGCR, so return
         }
 
-        // Now copy the 704 bytes of data into the proper GcrSector, using the slot we just found as the physical sector number
+        // Now copy the 704 bytes of data into the proper GcrSonyTwiggySector, using the slot we just found as the physical sector number
         memcpy(&trackBufferGCR[sideNum][slot].sector_again, &dataBuffer[0], 704);
         // And mark that the track is dirty so that we know to write it back to the disk image later
         // But ONLY if it's not the Twiggy timing track -1, since that track just gets discarded after we use it
@@ -642,7 +643,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
             bufferStatus->bufferDirty = true;
         }
     } else if (writeState == HEADER) {
-        // If this is a header write, then we need to copy the 4 bytes of header data and the 1-byte header checksum into the proper GcrSector
+        // If this is a header write, then we need to copy the 4 bytes of header data and the 1-byte header checksum into the proper GcrSonyTwiggySector
         // And we'll actually update the format byte and checksum in ALL of the sectors, not just the one we're writing to, to make sure it's always consistent across the whole track
         // Since the format byte controls interleave, we don't want a situation where part of a track uses one interleave and part uses another mid-format, so might as well just update them all
         // Before we do any of that though, make sure that all the bytes in the header are valid GCR bytes; if not, then abort
@@ -650,8 +651,6 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         validGCR = gcr_8to6[dataBuffer[0]] | gcr_8to6[dataBuffer[1]] | gcr_8to6[dataBuffer[2]] | gcr_8to6[dataBuffer[3]] | gcr_8to6[dataBuffer[4]];
         if (validGCR & 0xC0) {
             // If any of the bytes have a 1 in the top 2 bits, then it's not valid GCR and we need to abort
-            snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: Write sector header contains invalid GCR bytes!\n");
-            debugPrint(debugString, strlen(debugString));
             return;
         }
 
@@ -674,8 +673,6 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         }
         // And now that the track number truly reflects which track we're on, we can check to make sure that the track number matches currentTrack
         if (headerCarriagePos != trackParams->currentTrack) {
-            snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: Header write track mismatch; expected %d, got %d\n", trackParams->currentTrack, headerCarriagePos);
-            debugPrint(debugString, strlen(debugString));
             return;
         }
         uint32_t sectorNum = gcr_8to6[dataBuffer[1]]; // The second byte of the data buffer is the sector number
@@ -694,7 +691,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         }
         // Aside from that, it's literally the exact same logic as for the data write, so nothing else to say here
         uint32_t slot = 0xFFFFFFFF;
-        InterleaveTable interleaveTable = getInterleaveTable(metadata, prevFormat, false);
+        InterleaveTable interleaveTable = getSonyTwiggyInterleaveTable(metadata, prevFormat, false);
         if (trackParams->currentTrack == -1) {
             // If we're on the Twiggy timing track, we can't use the interleave LUT because it won't work for all sector per track values
             // So just take advantage of the fact that headers always arrive in slot order during the format op
@@ -710,8 +707,6 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void receiveSector(GcrSector trackB
         }
         if (slot == 0xFFFFFFFF) {
             // Abort on an invalid slot as before
-            snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "ERROR: Couldn't find a valid header write slot for sector %d on side %d\n", sectorNum, sideNum);
-            debugPrint(debugString, strlen(debugString));
             return;
         } else if (slot >= 22) {
             return; // If the slot is greater than 22, then it's out of bounds of trackBufferGCR, so return

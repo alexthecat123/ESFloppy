@@ -29,22 +29,17 @@ void pushScreen(Screen* newScreen);
 // This function pops the current screen off the screen stack and makes the previous screen the current screen
 void popScreen();
 
-// Returns true if we're emulating Twiggies rather than a Sony; I'm getting really tired of typing metadata->driveType == DriveTwiggy all over the place
-static bool twiggyMode();
+// This function gets called when we first enter the cat screen
+void catEnter();
 
-// Returns how many drives the current emulation mode actually has; Twiggy has two, Sony has one
-static uint32_t getDriveCount();
+// This function gets called periodically while we're on the cat screen
+void catTick(uint32_t currentTime);
 
-// This function returns the drive index that corresponds to a given display slot on the status screen
-// In Twiggy mode, drive 0 goes to slot 0 (the top slot) and drive 1 goes to slot 1 (the bottom slot)
-// But in Sony mode, the single drive (drive 1) always goes into slot 0 and the bottom slot is unused
-static uint32_t driveForScreenSlot(uint32_t slot);
+// This function gets called when a button is pressed while we're on the cat screen
+void catButtonPress(bool buttonStates[3]);
 
-// Returns the proper trackParams struct for a given drive, depending on whether we're in Twiggy or Sony mode
-static TrackParams* getTrackParams(uint32_t drive);
-
-// This is the same thing as getTrackParams, but for the bufferStatus struct instead of trackParams
-static BufferStatus* getBufferStatus();
+// This function gets called to draw my lovely LisaDraw cat drawing on the OLED
+void catDrawScreen();
 
 // This is the function that gets called when we first enter the welcome screen
 void welcomeEnter();
@@ -58,30 +53,9 @@ void welcomeButtonPress(bool buttonStates[3]);
 // And this is the function that actually draws the welcome screen on the OLED
 void welcomeDrawScreen();
 
-// This is the function that gets called when we first enter the status screen
-void statusEnter();
-
-// This is the function that gets called periodically while we're on the status screen
-void statusTick(uint32_t currentTime);
-
-// This is the function that handles button presses on the status screen
-void statusButtonPress(bool buttonStates[3]);
-
-// And this is the function that actually draws the status screen on the OLED
-void statusDrawScreen();
-
-// This function refreshes the filename of the disk image that's inserted into the given drive
-// This actually accesses the filesystem, so it can be slow and should only be called when the image has changed
-static void refreshImageFilename(uint32_t drive);
-
-// Builds the little "800K DC42+tags" description line for a drive
-static void buildTypeString(uint32_t drive, char* out, uint32_t length);
-
-// Draws one drive's status in a compact 32-pixel-tall block; this is what Twiggy mode uses for each of its two drives
-static void drawDriveCompact(uint32_t drive, uint32_t y, uint32_t currentTime);
-
-// Draws one drive's status using the whole screen; this is what Sony mode uses, since it only has the one drive
-static void drawDriveExpanded(uint32_t drive, uint32_t y, uint32_t currentTime);
+// This function loads any images specified in ESFloppy.cfg into the drives at boot time, assuming we're in a mode that supports this
+// If we're not in a supported mode, or the paths are invalid/unspecified, then this function just does basically nothing
+void loadBootTimeImages();
 
 // This is the function that gets called when we first enter the status screen
 void statusEnter();
@@ -96,5 +70,4 @@ void statusButtonPress(bool buttonStates[3]);
 void statusDrawScreen();
 
 // This function gets called periodically to update the UI; it basically manages the screens and calls their appropriate functions
-// It returns false if the UI is in the startup process (welcome or settings screen) and true otherwise
-bool uiUpdate();
+void uiUpdate();

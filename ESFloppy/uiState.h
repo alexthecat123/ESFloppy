@@ -10,7 +10,7 @@
 #define SCROLL_PAUSE 2400
 #define SCROLL_STEP 120
 
-#define LONG_PRESS_DURATION 1000 // How long (in ms) the user has to hold the SEL button to trigger a long press
+#define LONG_PRESS_DURATION 500 // How long (in ms) the user has to hold the SEL button to trigger a long press
 
 // This struct represents a screen in the UI
 struct Screen {

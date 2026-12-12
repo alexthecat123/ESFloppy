@@ -11,14 +11,44 @@ extern U8G2_SH1106_128X64_NONAME_F_HW_I2C OLED;
 // These are the heights and widths of the various icons that we draw on the OLED
 #define SONY_ICON_WIDTH 22
 #define SONY_ICON_HEIGHT 24
+#define BIG_35_FLOPPY_ICON_WIDTH 37
+#define BIG_35_FLOPPY_ICON_HEIGHT 37
 #define TWIGGY_ICON_WIDTH 24
 #define TWIGGY_ICON_HEIGHT 24
+#define CYLINDER_ICON_WIDTH 13
+#define CYLINDER_ICON_HEIGHT 13
+#define SMALL_HD_ICON_WIDTH 13
+#define SMALL_HD_ICON_HEIGHT 11
+#define SP_FLOPPY_ICON_WIDTH 13
+#define SP_FLOPPY_ICON_HEIGHT 13
 #define LISA1_ICON_WIDTH 40
 #define LISA1_ICON_HEIGHT 24
 #define LISA2_ICON_WIDTH 40
 #define LISA2_ICON_HEIGHT 24
 #define HAPPYMAC_ICON_WIDTH 25
 #define HAPPYMAC_ICON_HEIGHT 32
+#define HD20_ICON_WIDTH 40
+#define HD20_ICON_HEIGHT 20
+#define SMARTPORT_HD_ICON_WIDTH 57
+#define SMARTPORT_HD_ICON_HEIGHT 25
+#define SMARTPORT_FD_ICON_WIDTH 45
+#define SMARTPORT_FD_ICON_HEIGHT 26
+#define DISK2_SINGLE_WELCOME_ICON_WIDTH 43
+#define DISK2_SINGLE_WELCOME_ICON_HEIGHT 29
+#define DISK2_DUAL_WELCOME_ICON_WIDTH 93
+#define DISK2_DUAL_WELCOME_ICON_HEIGHT 25
+#define DISK3_INT_WELCOME_ICON_WIDTH 57
+#define DISK3_INT_WELCOME_ICON_HEIGHT 32
+#define DISK3_EXT_WELCOME_ICON_WIDTH 118
+#define DISK3_EXT_WELCOME_ICON_HEIGHT 21
+#define DISK3_ALT_WELCOME_ICON_WIDTH 43
+#define DISK3_ALT_WELCOME_ICON_HEIGHT 30
+#define MED_DISK2_D1_ICON_WIDTH 25
+#define MED_DISK2_D1_ICON_HEIGHT 16
+#define MED_DISK2_D2_ICON_WIDTH 25
+#define MED_DISK2_D2_ICON_HEIGHT 16
+#define SMALL_DISK3_ICON_WIDTH 19
+#define SMALL_DISK3_ICON_HEIGHT 11
 #define SD_ERROR_ICON_WIDTH 25
 #define SD_ERROR_ICON_HEIGHT 34
 #define ERROR_ICON_WIDTH 29
@@ -48,14 +78,59 @@ void drawSonyIcon(uint32_t x, uint32_t y, bool inverseVideo);
 // And this one draws the Twiggy icon at the specified coordinates and optionally in inverse video
 void drawTwiggyIcon(uint32_t x, uint32_t y, bool inverseVideo);
 
+// This draws a small "cylinder" hard disk icon, for use on the status screen next to DCD/SmartPort hard drives
+void drawCylinderIcon(uint32_t x, uint32_t y, bool inverseVideo);
+
+// And this draws a small diskette icon for the SmartPort floppy status screen
+void drawFloppyIcon(uint32_t x, uint32_t y, bool inverseVideo);
+
+// This draws the big version of the 3.5" diskette icon
+void drawBigFloppyIcon(uint32_t x, uint32_t y);
+
 // Another one to draw a Lisa 1 icon, the same one that the Lisa itself uses as the Preferences icon
 void drawLisa1Icon(uint32_t x, uint32_t y);
 
 // As well as a Lisa 2 icon, also the Lisa Preferences one
 void drawLisa2Icon(uint32_t x, uint32_t y);
 
-// And finally, a Happy Mac icon
+// A Happy Mac icon
 void drawHappyMacIcon(uint32_t x, uint32_t y);
+
+// A Hard Disk 20 icon
+void drawHD20Icon(uint32_t x, uint32_t y);
+
+// A small Hard Disk icon for the DCD and SmartPort HD status screens
+void drawSmallHDIcon(uint32_t x, uint32_t y, bool inverseVideo);
+
+// A SmartPort hard disk icon
+void drawSmartPortHDIcon(uint32_t x, uint32_t y);
+
+// A UniDisk 3.5" icon
+void drawSmartPortFDIcon(uint32_t x, uint32_t y);
+
+// A single Disk II welcome icon
+void drawDisk2SingleWelcomeIcon(uint32_t x, uint32_t y);
+
+// A dual Disk II welcome icon
+void drawDisk2DualWelcomeIcon(uint32_t x, uint32_t y);
+
+// An internal Disk /// welcome icon
+void drawDisk3IntWelcomeIcon(uint32_t x, uint32_t y);
+
+// An external Disk /// welcome icon
+void drawDisk3ExtWelcomeIcon(uint32_t x, uint32_t y);
+
+// Draws an alternate version of the Disk /// welcome icon; a single external drive
+void drawDisk3WelcomeIcon(uint32_t x, uint32_t y);
+
+// A medium-sized Disk II drive 1 icon
+void drawMedDisk2D1Icon(uint32_t x, uint32_t y, bool inverseVideo);
+
+// A medium-sized Disk II drive 2 icon
+void drawMedDisk2D2Icon(uint32_t x, uint32_t y, bool inverseVideo);
+
+// A small Disk /// icon for triple-drive Disk /// emulation
+void drawSmallDisk3Icon(uint32_t x, uint32_t y, bool inverseVideo);
 
 // Here's another that draws an SD card error icon
 void drawSDErrorIcon(uint32_t x, uint32_t y);
@@ -78,6 +153,9 @@ void drawFwUpdateProgressIcon(uint32_t x, uint32_t y);
 
 // Draws an icon representing a successful firmware update
 void drawFwUpdateSuccessIcon(uint32_t x, uint32_t y);
+
+// Draws full-screen pictures of my cat, Puss
+void drawPussPicture(uint32_t pictureIndex);
 
 // This function is really simple; it just marks every single page as dirty to force the entire display to be resent
 void markAllPagesDirty();

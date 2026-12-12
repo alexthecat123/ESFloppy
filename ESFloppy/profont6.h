@@ -19,5 +19,7 @@
 // row to spare and were redrawn by hand.
 //
 // Metrics: monospace, advance 6, ascent 6, descent 1, band 7, ASCII 32-126.
+// Plus 0x7F, a 5x6 padlock in the digits' rows (the write-protect indicator). Write it as "\177", never
+// "\x7f": a hex escape swallows every hex digit that follows it, so "\x7fA" is one bad byte, not two.
 
-extern const uint8_t u8g2_font_profont6_tr[884] U8G2_FONT_SECTION("u8g2_font_profont6_tr");
+extern const uint8_t u8g2_font_profont6_tr[902] U8G2_FONT_SECTION("u8g2_font_profont6_tr");

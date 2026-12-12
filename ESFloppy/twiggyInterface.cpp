@@ -23,7 +23,7 @@ bool ph2CameIn[2] = {false, false}; // A flag for each drive to indicate whether
 static TrackParams trackParams[2] = {{0, false, false, 45, 0, true, EjectNone}, 
                                     {1, false, false, 45, 0, true, EjectNone}};
 
-static BufferStatus bufferStatus = {0, 1, false, 0}; // The current state of the track buffer and which drive owns it
+static BufferStatus bufferStatus = {0, 1, false, 0, false}; // The current state of the track buffer and which drive owns it
 
 // Pointers to trackParams and bufferStatus used by the UI (which runs on the SD task) to read the status of the drives
 TrackParams* twiggyUiTrackParams[2] = {&trackParams[0], &trackParams[1]};
@@ -68,6 +68,8 @@ uint32_t driveSelectDebounced = 3; // The debounced drive select value; used to 
 uint32_t prevDriveSelectDebounce = 3; // The previous value of driveSelect; used in the debounce logic
 uint32_t driveStartTime = 0; // The time that driveSelect changed; also for debouncing purposes
 
+bool outputsEnabled = true; // Whether or not the RDA and SNS outputs are currently enabled; used to tristate them when no drive is selected
+
 uint32_t startTime = 0;
 
 bool snsTable[2][4]; // A table that contains the current states of the SNS registers for both Twiggy drives
@@ -107,8 +109,6 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void ejectDisk(uint32_t drive, vola
     __sync_synchronize();
     sdTaskInterface->start = true; // And start the task
     trackParams[drive].motorOn = false; // Turn off the motor too if it happens to be on
-    //snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "Disk Ejected!\n");
-    //debugPrint(debugString, strlen(debugString));
     // And finally, set bufferOwnerTrack to an invalid value to indicate that the buffer is no longer valid for this drive, if this drive is currently active
     // This will prevent any of the logic that relies on it from running when the disk is no longer present
     if (bufferStatus.bufferOwnerDrive == trackParams[drive].drive) {
@@ -117,7 +117,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void ejectDisk(uint32_t drive, vola
 }
 
 // The main register-access loop for the Twiggy drive interface
-__attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInterface* sdTaskInterface, GcrSector trackBufferGCR[2][22], DiskImageMetadata* metadata[2]) {
+__attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInterface* sdTaskInterface, GcrSonyTwiggySector trackBufferGCR[2][22], DiskImageMetadata* metadata[4]) {
     // The Twiggy interface is quite a bit different from the Sony interface, and easier in most ways
     // The biggest difference is that RDA is no longer a multiplexed pin for reading registers and flux data
     // On the Twiggy, it's dedicated to disk data, along with WRD and WRQ just like on the Sony
@@ -177,6 +177,11 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInte
         // The first is to check the state of PH0 and HDS and output the appropriate register value on SNS
         // Only do this if a drive is selected of course
         if (driveSelect < 2) {
+            if (!outputsEnabled) {
+                // If we just went from no drive selected to a drive selected, then we need to un-tristate RDA and SNS so we can drive them
+                REG_WRITE(GPIO_ENABLE_W1TS_REG, (1 << RDA) | (1 << SNS));
+                outputsEnabled = true; // And now the outputs are enabled
+            }
             // Look up the current state of SNS in the snsTable to determine what to output on the pin for the current drive
             // Using a LUT like this is much faster than a bunch of if statements or a case statement, and time is of the essence here
             bool currentSNS = snsTable[driveSelect][((gpioIn >> 11) & 2) | ((gpioIn >> 8) & 1)];
@@ -202,10 +207,16 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInte
                 gpioIn = REG_READ(GPIO_IN_REG); // Refresh gpioIn after returning from transmitTrack
             }
         } else {
-            // If no drive is selected, then just set SNS low and RDA high
-            writeRDA(true);
-            writeSNS(false);
-            prevSNS = false;
+            if (outputsEnabled) {
+                // If no drive is selected, and we haven't yet disabled our outputs, then tri-state RDA and SNS in case one of the Twiggy ports is connected to a non-ESFloppy device that may need to drive them
+                REG_WRITE(GPIO_ENABLE_W1TC_REG, 1 << RDA);
+                REG_WRITE(GPIO_ENABLE_W1TC_REG, 1 << SNS);
+                // Also set RDA high and SNS low so that they take on these inert values next time we turn them back on
+                writeRDA(true);
+                writeSNS(false);
+                prevSNS = false;
+                outputsEnabled = false; // And now the outputs are disabled
+            }
         }
 
         // Everything else is less time-sensitive, and can be done less frequently
@@ -258,7 +269,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInte
                 // And we can't just check the currently-selected drive because both or neither could be selected and yet still have an op pending
                 for (int drive = 0; drive < 2; drive++) {
                     if (trackParams[drive].pendingDispatch && sdTaskInterface->finished) {
-                        if(tryToStartSD(sdTaskInterface, &trackParams[drive], &bufferStatus)) {
+                        if(tryToStartSDFloppy(sdTaskInterface, &trackParams[drive], &bufferStatus)) {
                             trackParams[drive].pendingDispatch = false; // If it succeeded, then clear the pendingDispatch flag since we just dispatched it
                         }
                     }
@@ -355,11 +366,8 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInte
                             trackParams[driveSelect].pendingDispatch = true; // Mark that a dispatch is pending so we don't overwrite the pending command with a new one if the host seeks again
                         }
                         // Try to start the read and/or write for this seek on the SD card task if it isn't busy
-                        if (tryToStartSD(sdTaskInterface, &trackParams[driveSelect], &bufferStatus)) {
+                        if (tryToStartSDFloppy(sdTaskInterface, &trackParams[driveSelect], &bufferStatus)) {
                             trackParams[driveSelect].pendingDispatch = false; // Clear the pendingDispatch flag since we just dispatched it
-                            // And print out the seek that we just did
-                            //snprintf(debugString, MAX_DEBUG_STRING_LENGTH, "Drive %d Track %d\n", driveSelect, trackParams[driveSelect].currentTrack);
-                            //debugPrint(debugString, strlen(debugString));
                         }
                     }
                 }
@@ -396,7 +404,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInte
                         // If the buffer is dirty, this drive owns it, and there's no pending dispatch, then set one up
                         trackParams[0].pendingDispatch = true;
                         // And try to start it too
-                        if (tryToStartSD(sdTaskInterface, &trackParams[0], &bufferStatus)) {
+                        if (tryToStartSDFloppy(sdTaskInterface, &trackParams[0], &bufferStatus)) {
                             trackParams[0].pendingDispatch = false; // Clear the pendingDispatch flag if we successfully dispatched it
                         }
                     }
@@ -425,7 +433,7 @@ __attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInte
                         // If the buffer is dirty, this drive owns it, and there's no pending dispatch, then set one up
                         trackParams[1].pendingDispatch = true;
                         // And try to start it too
-                        if (tryToStartSD(sdTaskInterface, &trackParams[1], &bufferStatus)) {
+                        if (tryToStartSDFloppy(sdTaskInterface, &trackParams[1], &bufferStatus)) {
                             trackParams[1].pendingDispatch = false; // Clear the pendingDispatch flag if we successfully dispatched it
                         }
                     }

@@ -6,4 +6,4 @@
 __attribute__((optimize("Ofast"))) IRAM_ATTR void ejectDisk(uint32_t drive, volatile SdTaskInterface* sdTaskInterface, DiskImageMetadata* metadata);
 
 // The main register-acces loop for the Twiggy drive interface
-__attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInterface* sdTaskInterface, GcrSector trackBufferGCR[2][22], DiskImageMetadata* metadata[2]);
+__attribute__((optimize("Ofast"))) IRAM_ATTR void twiggyLoop(volatile SdTaskInterface* sdTaskInterface, GcrSonyTwiggySector trackBufferGCR[2][22], DiskImageMetadata* metadata[4]);

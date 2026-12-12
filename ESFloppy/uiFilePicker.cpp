@@ -2,6 +2,7 @@
 #include <SdFat.h>
 #include <U8g2lib.h>
 #include "config.h"
+#include "configFileSD.h"
 #include "diskLib.h"
 #include "types.h"
 #include "ui.h"
@@ -15,18 +16,70 @@ struct FileEntry {
     char filename[256]; // The file/directory name
     bool isDirectory; // Whether this entry is a directory or a file
     bool upOneLevel; // Whether this entry is the special ".." item that allows the user to go up one directory level
-    DriveType driveType; // The drive type that this file is compatible with (400K, 800K, or Twiggy)
+    DriveType driveType; // The drive type that this file is compatible with (400K, 800K, Twiggy, DCD, SmartPort, or Disk II)
+    uint32_t imageSize; // The size of the image file in bytes (only relevant for image files, not directories obviously)
 };
 
 // An array of FileEntries that represents the current directory's contents
 FileEntry directoryContents[256]; // Assume a max of 256 entries in a single directory
 
-// An array containing all of the acceptable file extensions that we allow; anything not in this list is rejected
-const char* allowedExtensions[] {
+// Arrays containing all of the acceptable file extensions that we allow; anything not in this list is rejected
+// We have one array for each emulation mode, since the allowed extensions are different for each one
+const char* allowedExtensionsSonyTwiggy[] {
     ".dc42", // DC42
     ".image", // Sometimes DC42, simetimes raw
     ".img", // Raw
-    ".dsk" // Raw
+    ".dsk", // Raw
+    // The following three are only allowed in Sony mode
+    ".sit", // StuffIt archive
+    ".hqx", // BinHex archive
+    ".bin" // MacBinary archive
+};
+
+const char* allowedExtensionsDCD[] {
+    ".dsk", // Raw
+    ".hda", // What BlueSCSI uses
+    ".iso", // CD disk image
+    ".cdr", // Another CD disk image format
+    ".toast" // And yet another
+};
+
+const char* allowedExtensionsSmartPortHD[] {
+    ".dsk", // Raw image
+    ".hdv", // Hard disk image
+    ".do", // DOS-order image
+    ".po", // ProDOS-order image
+    ".2mg", // 2MG image
+    ".2img" // Also a 2MG image
+};
+
+const char* allowedExtensionsSmartPortFD[] {
+    ".dsk", // Raw image
+    ".do", // Another DOS-order image
+    ".po", // ProDOS-order image
+    ".2mg", // 2MG image
+    ".2img" // Also a 2MG image
+};
+
+const char* allowedExtensionsDiskII[] {
+    ".dsk", // DOS-order image
+    ".do", // Another DOS-order image
+    ".po", // ProDOS-order image
+    ".d13", // 13-sector 5-and-3 image
+    ".2mg", // 2MG image
+    ".2img", // Also a 2MG image
+    ".nib", // NIBble image
+    ".woz" // WOZ image
+};
+
+const char* allowedExtensionsDisk3[] {
+    ".dsk", // DOS-order image
+    ".do", // Another DOS-order image
+    ".po", // ProDOS-order image
+    ".2mg", // 2MG image
+    ".2img", // Also a 2MG image
+    ".nib", // NIBble image
+    ".woz" // WOZ image
 };
 
 // How many pixels a row with an icon on it (a folder or the ".." item) needs to keep free on its right-hand end to fit the icon
@@ -35,6 +88,8 @@ const char* allowedExtensions[] {
 // An array of forbidden file/directory prefixes; any file or directory that starts with one of these prefixes is rejected
 const char* forbiddenPrefixes[] {
     ".", // Hidden files/directories
+    "System Volume Information", // Whatever this thing is on Windows
+    "Alex's Hidden Files" // A directory for my testing so that I can hide files from the UI without actually deleting them
 };
 
 // The current directory that we're in, as a full path
@@ -50,8 +105,8 @@ static uint32_t frameStartIndex = 0; // The index of the first item that's visib
 
 // The disk image metadata and the image files that are currently inserted (or not) in the drives
 // These are the same ones that are set up in SDTask and used throughout the emulator, but we need them here too
-extern DiskImageMetadata* diskMetadataPointers[2];
-extern File32 disk[2];
+extern DiskImageMetadata* diskMetadataPointers[4];
+extern File32 disk[4];
 
 extern uint32_t selectedDrive; // Which drive is currently selected for the user to interact with
 
@@ -62,18 +117,61 @@ static uint32_t holdStartTime = 0; // The time at which the user first pressed a
 static bool selHeld = false; // Whether the SEL button is currently being held down
 static bool selActedUpon = false; // Whether or not we've already acted upon a SEL button press yet
 
-char driveFilenames[2][1024]; // The filenames of the disk images that are currently inserted into the drives
+char driveFilenames[4][1024]; // The filenames of the disk images that are currently inserted into the drives
+
+extern DiskConfig diskAssignments; // The persistent disk image assignments for DCD/SmartPort hard disk modes, read from the SD card config file
+
+// This function takes the current emulMode and returns a pointer to the appropriate allowedExtensions array for that mode
+// It also returns the size of the array in the arraySize parameter
+const char** getAllowedExtensionArray(uint32_t* arraySize) {
+    switch (configSettings.emulMode) {
+        case ModeSonyLisa:
+        case ModeSonyMac:
+        case ModeTwiggy:
+            *arraySize = sizeof(allowedExtensionsSonyTwiggy) / sizeof(allowedExtensionsSonyTwiggy[0]);
+            return allowedExtensionsSonyTwiggy;
+        case ModeDCD:
+            *arraySize = sizeof(allowedExtensionsDCD) / sizeof(allowedExtensionsDCD[0]);
+            return allowedExtensionsDCD;
+        case ModeSmartPortHD:
+            *arraySize = sizeof(allowedExtensionsSmartPortHD) / sizeof(allowedExtensionsSmartPortHD[0]);
+            return allowedExtensionsSmartPortHD;
+        case ModeSmartPortFD:
+            *arraySize = sizeof(allowedExtensionsSmartPortFD) / sizeof(allowedExtensionsSmartPortFD[0]);
+            return allowedExtensionsSmartPortFD;
+        case ModeSingleDiskII:
+        case ModeDualDiskII:
+            *arraySize = sizeof(allowedExtensionsDiskII) / sizeof(allowedExtensionsDiskII[0]);
+            return allowedExtensionsDiskII;
+        case ModeIntDisk3:
+        case ModeExtDisk3:
+            *arraySize = sizeof(allowedExtensionsDisk3) / sizeof(allowedExtensionsDisk3[0]);
+            return allowedExtensionsDisk3;
+        default:
+            *arraySize = 0;
+            return nullptr; // If the emulMode is invalid, then return a null pointer
+    }
+}
 
 // This function scans the current directory and populates directoryContents with all of the files/directories that are present
 // The files are filtered based on the allowedExtensions list, and are sorted alphabetically with directories first
 // It returns the number of entries found in the directory
 uint32_t assembleDirectoryContents() {
-    uint32_t startTime = millis();
     uint32_t entryCount = 0; // How many entries we've found so far
+    uint32_t extensionArraySize = 0;
+    const char** extensionArray = getAllowedExtensionArray(&extensionArraySize); // Get the extension array and its size for the current emulMode
     // Start by opening the current directory
     FatFile dir;
     if (!dir.open(currentDirectory)) {
-        return 0; // If we can't open the directory, then just return and leave directoryContents empty
+        // If we can't open the directory, and it's a subdirectory, then just return to the root and try again
+        if (strcmp(currentDirectory, "/") != 0) {
+            strcpy(currentDirectory, "/");
+            if (!dir.open(currentDirectory)) {
+                return 0; // If we still can't open the root directory, then just return and leave directoryContents empty
+            }
+        } else {
+            return 0; // If we're failing to open the root directory, then we have serious problems, so just return
+        }
     }
     // Now iterate through all of the entries in the directory
     File32 entry;
@@ -105,6 +203,7 @@ uint32_t assembleDirectoryContents() {
                 directoryContents[entryCount].isDirectory = true; // And flag it as a directory
                 directoryContents[entryCount].upOneLevel = false; // And it's not the ".." item
                 directoryContents[entryCount].driveType = Drive400; // Drive type doesn't matter, but give it a known value
+                directoryContents[entryCount].imageSize = 0; // Same goes for imageSize
                 entryCount++; // Increment the entry count since we just added something to directoryContents
             }
         } else {
@@ -114,76 +213,175 @@ uint32_t assembleDirectoryContents() {
             // It returns a pointer to that character, so it basically just isolates the extension for us
             const char* extension = strrchr(nameBuffer, '.');
             // Now that we have the extension, we can check if it's in our list of allowed extensions
-            for (uint32_t i = 0; i < sizeof(allowedExtensions) / sizeof(allowedExtensions[0]); i++) {
-                if (extension && strcasecmp(extension, allowedExtensions[i]) == 0) {
+            for (uint32_t i = 0; i < extensionArraySize; i++) {
+                if (extension && strcasecmp(extension, extensionArray[i]) == 0) {
                     // If the extension matches one of the allowed extensions, then check to see if the filename starts with any of the forbidden prefixes
                     bool forbidden = false;
-                    DriveType driveType;
+                    DriveType driveType = Drive800; // Default to 800K, but we'll change this based on the filesize and emulMode
                     for (uint32_t j = 0; j < sizeof(forbiddenPrefixes) / sizeof(forbiddenPrefixes[0]); j++) {
                         if (strncmp(nameBuffer, forbiddenPrefixes[j], strlen(forbiddenPrefixes[j])) == 0) {
                             forbidden = true; // If it does, then mark it as forbidden and break out of the loop
                             break;
                         }
                     }
-                   // After that, check its drive type compatibility based on the file size
-                    uint8_t cardReadBuffer[512]; // Buffer for reading the first sector
-                    DC42Header header;
-
-                    // Read the first sector of the image into the buffer
-                    int32_t bytesRead = entry.read(cardReadBuffer, sizeof(cardReadBuffer));
-                    if (bytesRead < (int32_t)sizeof(cardReadBuffer)) {
-                        continue; // If we couldn't read it, then skip this extension and move on to the next one, hoping that we'll succeed that time
-                    }
-                    memcpy(&header, cardReadBuffer, sizeof(DC42Header)); // And copy the potential DC42 header into our header struct
-
-                    // The fields in the header are big-endian, but the ESP32 is little-endian
-                    // So we need to swap the byte order of the multi-byte fields
-                    // Only swap the fields we care about; no need to do the others
-                    header.dataSize = __builtin_bswap32(header.dataSize);
-                    header.tagSize = __builtin_bswap32(header.tagSize);
-                    header.dc42Magic = __builtin_bswap16(header.dc42Magic);
-
-                    if(header.dc42Magic == 0x0100) { // If the magic number in the header is 0x0100, then it's a DC42 image
-                        // First, see if the file is smaller than the DC42 header claims it is
-                        if (entry.fileSize() < sizeof(DC42Header) + header.dataSize + header.tagSize) {
-                            forbidden = true; // If it is, then mark it as forbidden
-                        }
-                        // Now see if it's a 400K, 800K, or Twiggy image based on the disk encoding and data size
-                        if (header.diskEncoding == DC42_400K_ENCODING && header.dataSize == DATA_SIZE_400K && configSettings.emulMode != ModeTwiggy) {
-                            driveType = Drive400; // If it's 400K and we're not in Twiggy mode, then set the drive type to 400K
-                            // But if the tag size is not 0 or the expected size, then mark it as forbidden
-                            if (header.tagSize != TAG_SIZE_400K && header.tagSize != 0) {
-                                forbidden = true;
+                    // Figure out if it's a 2MG image; we'll use this flag later to determine if we need to check for a 512-byte filesize restriction
+                    bool is2mg = checkExtension(nameBuffer, ".2mg") || checkExtension(nameBuffer, ".2img");
+                    // After that, check its drive type compatibility based on the file size and emulation mode
+                    // If we're in Sony/Twiggy mode, then we might have a DC42 header to parse, and it might be an archive image so deal with all that
+                    if (configSettings.emulMode == ModeSonyLisa || configSettings.emulMode == ModeSonyMac || configSettings.emulMode == ModeTwiggy) {
+                        // Start by checking for a StuffIt/BinHex/MacBinary archive
+                        if (checkExtension(nameBuffer, ".sit") || checkExtension(nameBuffer, ".hqx") || checkExtension(nameBuffer, ".bin")) {
+                            // If it is, then begin by ensuring that we're not in Twiggy mode, since these only work in Sony mode
+                            if (configSettings.emulMode == ModeTwiggy) {
+                                forbidden = true; // If we are, then mark it as forbidden
                             }
-                        }
-                        // Now repeat that same process for 800K images
-                        else if (header.diskEncoding == DC42_800K_ENCODING && header.dataSize == DATA_SIZE_800K && configSettings.emulMode != ModeTwiggy) {
-                            driveType = Drive800;
-                            if (header.tagSize != TAG_SIZE_800K && header.tagSize != 0) {
-                                forbidden = true;
+                            // Next, make sure it's not called "esfloppy_fw.bin" because we don't want a firmware update file to be inserted as an archive
+                            // We need to chop off any path info first
+                            const char* nameStart = strrchr(nameBuffer, '/');
+                            if (!nameStart) {
+                                nameStart = nameBuffer; // If there's no "/", then the whole name is the actual filename
+                            } else {
+                                nameStart++; // Otherwise, skip the "/" character(s) to get to the actual filename
                             }
-                        }
-                        // And finally one more time for Twiggy images, this time ensuring we're in Twiggy mode
-                        else if (header.diskEncoding == DC42_TWIGGY_ENCODING && header.dataSize == DATA_SIZE_TWIGGY && configSettings.emulMode == ModeTwiggy) {
-                            driveType = DriveTwiggy;
-                            if (header.tagSize != TAG_SIZE_TWIGGY && header.tagSize != 0) {
-                                forbidden = true;
+                            if (strcasecmp(nameStart, "esfloppy_fw.bin") == 0) {
+                                forbidden = true; // If it's the firmware file, then mark it as forbidden
                             }
-                        }
-                        else {
-                            // If the DC42 doesn't match any of those specs, then it's either bad or incompatible with our EmulMode, so reject it
-                            forbidden = true;
-                        }
-                    } else {
-                        // If it's not a DC42, then use the file size to determine the drive type
-                        if (entry.fileSize() == DATA_SIZE_400K && configSettings.emulMode != ModeTwiggy) {
-                            driveType = Drive400;
-                        } else if (entry.fileSize() == DATA_SIZE_800K && configSettings.emulMode != ModeTwiggy) {
-                            driveType = Drive800;
-                        } else if (entry.fileSize() == DATA_SIZE_TWIGGY && configSettings.emulMode == ModeTwiggy) {
-                            driveType = DriveTwiggy;
+                            // Then check its size; if it's bigger than MAX_ARCHIVE_SIZE_800K, then it's too big to fit in an 800K image, so reject it
+                            if (entry.fileSize() > MAX_ARCHIVE_SIZE_800K) {
+                                forbidden = true;
+                            } else {
+                                // If it's not too big, then set the drive type based on whether it fits in a 400K or 800K image
+                                // This is a bit redundant since we already check this in diskLib.cpp too, but we need to do it here too so that the file picker can display the correct drive type for the user
+                                if (entry.fileSize() <= MAX_ARCHIVE_SIZE_400K) {
+                                    driveType = Drive400;
+                                } else {
+                                    driveType = Drive800;
+                                }
+                            }
                         } else {
-                            forbidden = true; // If it's none of those, then mark it as forbidden  
+                            // Otherwise, continue onto the DC42 check
+                            uint8_t cardReadBuffer[512]; // Buffer for reading the first sector
+                            DC42Header header;
+
+                            // Read the first sector of the image into the buffer
+                            int32_t bytesRead = entry.read(cardReadBuffer, sizeof(cardReadBuffer));
+                            if (bytesRead < (int32_t)sizeof(cardReadBuffer)) {
+                                continue; // If we couldn't read it, then skip this extension and move on to the next one, hoping that we'll succeed that time
+                            }
+                            memcpy(&header, cardReadBuffer, sizeof(DC42Header)); // And copy the potential DC42 header into our header struct
+
+                            // The fields in the header are big-endian, but the ESP32 is little-endian
+                            // So we need to swap the byte order of the multi-byte fields
+                            // Only swap the fields we care about; no need to do the others
+                            header.dataSize = __builtin_bswap32(header.dataSize);
+                            header.tagSize = __builtin_bswap32(header.tagSize);
+                            header.dc42Magic = __builtin_bswap16(header.dc42Magic);
+
+                            if(header.dc42Magic == 0x0100) { // If the magic number in the header is 0x0100, then it's a DC42 image
+                                // DC42 images are only valid in Sony and Twiggy modes, so no need to do any checks in here related to DCD/SmartPort
+                                // First, see if the file is smaller than the DC42 header claims it is
+                                if (entry.fileSize() < sizeof(DC42Header) + header.dataSize + header.tagSize) {
+                                    forbidden = true; // If it is, then mark it as forbidden
+                                }
+                                // Now see if it's a 400K, 800K, or Twiggy image based on the disk encoding and data size
+                                if (header.diskEncoding == DC42_400K_ENCODING && header.dataSize == DATA_SIZE_400K && configSettings.emulMode != ModeTwiggy) {
+                                    driveType = Drive400; // If it's 400K and we're not in Twiggy mode, then set the drive type to 400K
+                                    // But if the tag size is not 0 or the expected size, then mark it as forbidden
+                                    if (header.tagSize != TAG_SIZE_400K && header.tagSize != 0) {
+                                        forbidden = true;
+                                    }
+                                }
+                                // Now repeat that same process for 800K images
+                                else if (header.diskEncoding == DC42_800K_ENCODING && header.dataSize == DATA_SIZE_800K && configSettings.emulMode != ModeTwiggy) {
+                                    driveType = Drive800;
+                                    if (header.tagSize != TAG_SIZE_800K && header.tagSize != 0) {
+                                        forbidden = true;
+                                    }
+                                }
+                                // And finally one more time for Twiggy images, this time ensuring we're in Twiggy mode
+                                else if (header.diskEncoding == DC42_TWIGGY_ENCODING && header.dataSize == DATA_SIZE_TWIGGY && configSettings.emulMode == ModeTwiggy) {
+                                    driveType = DriveTwiggy;
+                                    if (header.tagSize != TAG_SIZE_TWIGGY && header.tagSize != 0) {
+                                        forbidden = true;
+                                    }
+                                }
+                                else {
+                                    // If the DC42 doesn't match any of those specs, then it's either bad or incompatible with our EmulMode, so reject it
+                                    forbidden = true;
+                                }
+                            } else {
+                                // If it's not a DC42, then use the file size to determine the drive type
+                                if (entry.fileSize() == DATA_SIZE_400K && configSettings.emulMode != ModeTwiggy) {
+                                    driveType = Drive400;
+                                } else if (entry.fileSize() == DATA_SIZE_800K && configSettings.emulMode != ModeTwiggy) {
+                                    driveType = Drive800;
+                                } else if (entry.fileSize() == DATA_SIZE_TWIGGY && configSettings.emulMode == ModeTwiggy) {
+                                    driveType = DriveTwiggy;
+                                } else {
+                                    forbidden = true; // If it's none of those, then mark it as forbidden  
+                                }
+                            }
+                        }
+                    } else if (configSettings.emulMode == ModeDCD) {
+                        // In DCD mode, the only restriction is that the file size must be a multiple of 512 bytes
+                        if (entry.fileSize() % 512 != 0 || entry.fileSize() == 0) {
+                            forbidden = true; // If it's not, then mark it as forbidden
+                        } else {
+                            driveType = DriveDCD; // Otherwise, set the drive type to DCD
+                        }
+                    } else if (configSettings.emulMode == ModeSmartPortHD) {
+                        // In SmartPort hard disk mode, we have the same 512-byte restriction
+                        // Unless, of course, the file is a 2MG, in which case we don't care since the 2MG header makes it not a multiple of 512
+                        if ((!is2mg && entry.fileSize() % 512 != 0) || entry.fileSize() == 0) {
+                            forbidden = true;
+                        } else {
+                            // But there's another restriction too: the file can't be the same size as a 400K/800K/Twiggy diskette image
+                            // Because then we'll be trying to mount potential UniDisk 3.5" and Mac/Lisa images as hard disks
+                            // Which isn't really a problem except in the Mac/Lisa case, but I think it's best to enforce this restriction to avoid user confusion
+                            if (entry.fileSize() == DATA_SIZE_TWIGGY || entry.fileSize() == DATA_SIZE_800K || entry.fileSize() == DATA_SIZE_400K) {
+                                // Actually never mind, I've decided to remove this restriction
+                                // There have been several instances where I've wanted to mount an 800K image as a hard disk, and this was stopping me
+                                //forbidden = true;
+                            } else {
+                                driveType = DriveSmartPortHD;
+                            }
+                        }
+                    } else if (configSettings.emulMode == ModeSmartPortFD) {
+                        // In SmartPort floppy disk mode, we've got the 512-byte restriction yet again
+                        if ((!is2mg && entry.fileSize() % 512 != 0) || entry.fileSize() == 0) {
+                            forbidden = true; // If it's not, then mark it as forbidden
+                        } else {
+                            // And this time, we have the opposite filesize restriction
+                            // Now it MUST be the the same size as an 800K raw image
+                            // But like the other checks, this one gets skipped too if it's a 2MG image since the 2MG header makes it bigger
+                            if (!is2mg && entry.fileSize() != DATA_SIZE_800K) {
+                                forbidden = true; // If it's not, then mark it as forbidden
+                            } else {
+                                driveType = DriveSmartPortFD; // Otherwise, set the drive type to SmartPort floppy
+                            }
+                        }
+                    } else if (configSettings.emulMode == ModeSingleDiskII || configSettings.emulMode == ModeDualDiskII || configSettings.emulMode == ModeIntDisk3 || configSettings.emulMode == ModeExtDisk3) {
+                        // The only restrictions for Disk II and /// is that it must be DISK_II_6AND2_SIZE or DISK_II_5AND3_SIZE bytes long
+                        // DISK_II_5AND3_SIZE only applies to the Disk II; Disk /// only supports 6-and-2
+                        // Or, if it's a WOZ/2MG/NIB image, it can be any size it wants to be since the size is validated in the file itself; we just blindly accept and worry about the image validity later when we try to load it
+                        if (checkExtension(nameBuffer, ".woz") || checkExtension(nameBuffer, ".2mg") || checkExtension(nameBuffer, ".2img") || checkExtension(nameBuffer, ".nib")) {
+                            driveType = DriveDiskII;
+                        } else {
+                            if (configSettings.emulMode == ModeSingleDiskII || configSettings.emulMode == ModeDualDiskII) {
+                                // Otherwise, do a check for both raw sizes in the Disk II case
+                                if (entry.fileSize() != DISK_II_6AND2_SIZE && entry.fileSize() != DISK_II_5AND3_SIZE) {
+                                    forbidden = true; // Mark it as forbidden if it's neither of those sizes
+                                } else {
+                                    driveType = DriveDiskII; // Otherwise, set the drive type to Disk II
+                                }
+                            } else {
+                                // And do the same thing for Disk ///, but only with the 6-and-2 size
+                                if (entry.fileSize() != DISK_II_6AND2_SIZE) {
+                                    forbidden = true;
+                                } else {
+                                    driveType = DriveDiskII; // Disk /// is still considered a Disk II for the purposes of driveType
+                                }
+                            }
                         }
                     }
                     if (!forbidden) {
@@ -192,6 +390,7 @@ uint32_t assembleDirectoryContents() {
                         directoryContents[entryCount].isDirectory = false; // Flag it as a file
                         directoryContents[entryCount].upOneLevel = false; // Flag it as not the special ".." item
                         directoryContents[entryCount].driveType = driveType; // And set its drive type
+                        directoryContents[entryCount].imageSize = entry.fileSize(); // As well as its size
                         entryCount++; // Increment the entry count again
                         break; // And break out of the loop since we found a match
                     }
@@ -249,6 +448,7 @@ uint32_t assembleDirectoryContents() {
         directoryContents[0].isDirectory = true;
         directoryContents[0].upOneLevel = true; // Flag it as the special ".." item
         directoryContents[0].driveType = Drive400; // Drive type doesn't matter just like for directories
+        directoryContents[0].imageSize = 0; // Same goes for imageSize
         entryCount++; // Increment the entry count again
     }
     return entryCount; // Return the number of entries found in the directory
@@ -277,14 +477,23 @@ void handleFileSelection() {
         // If it's instead a disk image file, then we need to load that image into the selected drive
         // We already know the image is compatible since we filtered it in assembleDirectoryContents()
         char fullPath[1024];
-        snprintf(fullPath, sizeof(fullPath), "%s/%s", currentDirectory, directoryContents[currentItemIndex].filename);
-        // But there's one check we need to do before we load it: if the other drive has the same image loaded, then we need to abort
-        // We obviously can't open the same image in both drives at once
-        if (diskMetadataPointers[1 - selectedDrive]->diskInserted && strcmp(fullPath, driveFilenames[1 - selectedDrive]) == 0) {
+        // Make sure to only insert a "/" between the currentDirectory and the filename if the currentDirectory doesn't already end in one
+        const char* separator = (currentDirectory[strlen(currentDirectory) - 1] == '/') ? "" : "/";
+        snprintf(fullPath, sizeof(fullPath), "%s%s%s", currentDirectory, separator, directoryContents[currentItemIndex].filename);
+        // But there's one check we need to do before we load it: if another drive has the same image loaded, then we need to abort
+        // We obviously can't open the same image in multiple drives at once
+        bool duplicateFound = false;
+        for (uint32_t i = 0; i < 4; i++) {
+            if (i != selectedDrive && diskMetadataPointers[i]->diskInserted && strcasecmp(fullPath, driveFilenames[i]) == 0) {
+                duplicateFound = true;
+                break;
+            }
+        }
+        if (duplicateFound) {
             // If this ends up being the case, then show the user an error message and return without loading the image
             snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Image");
             snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "already loaded in");
-            snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "other drive!");
+            snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "another drive!");
             errorMessageLineCount = 3;
             pushScreen(&errorScreen);
             return; // Once they've dismissed the error, return without loading the image
@@ -295,20 +504,44 @@ void handleFileSelection() {
             diskMetadataPointers[selectedDrive]->diskInserted = true;
             // Store the filename of the image in the driveFilenames array so that we can check for duplicates later
             strncpy(driveFilenames[selectedDrive], fullPath, sizeof(driveFilenames[selectedDrive]));
+            // Also copy it into the appropriate imagePaths array of diskAssignments and write it back to the SD card config file if we're in one of the persistent-image mode
+            if (configSettings.emulMode == ModeDCD) {
+                strncpy(diskAssignments.dcdImagePaths[selectedDrive], fullPath, sizeof(diskAssignments.dcdImagePaths[selectedDrive]));
+                writeConfigFile(&diskAssignments);
+            } else if (configSettings.emulMode == ModeSmartPortHD) {
+                strncpy(diskAssignments.spHdImagePaths[selectedDrive], fullPath, sizeof(diskAssignments.spHdImagePaths[selectedDrive]));
+                writeConfigFile(&diskAssignments);
+            } else if (configSettings.emulMode == ModeSmartPortFD) {
+                strncpy(diskAssignments.spFdImagePaths[selectedDrive], fullPath, sizeof(diskAssignments.spFdImagePaths[selectedDrive]));
+                writeConfigFile(&diskAssignments);
+            } else if (configSettings.emulMode == ModeIntDisk3) {
+                strncpy(diskAssignments.disk3ImagePaths[selectedDrive], fullPath, sizeof(diskAssignments.disk3ImagePaths[selectedDrive]));
+                writeConfigFile(&diskAssignments);
+            } else if (configSettings.emulMode == ModeExtDisk3) {
+                // External Disk /// indexes into disk3ImagesPaths starting at 1 since the internal Disk /// is at index 0
+                strncpy(diskAssignments.disk3ImagePaths[selectedDrive + 1], fullPath, sizeof(diskAssignments.disk3ImagePaths[selectedDrive + 1]));
+                writeConfigFile(&diskAssignments);
+            } else if (configSettings.emulMode == ModeSingleDiskII || configSettings.emulMode == ModeDualDiskII) {
+                strncpy(diskAssignments.disk2ImagePaths[selectedDrive], fullPath, sizeof(diskAssignments.disk2ImagePaths[selectedDrive]));
+                writeConfigFile(&diskAssignments);
+            }
             // And then pop the file picker screen off the stack to return to the main UI
             popScreen();
         } else {
             // If we failed to open the image, then show the user an error message explaining why
+            // Some messages will differ depending on whether it's an archive or an image, so check which one it is
+            bool isArchive = checkExtension(directoryContents[currentItemIndex].filename, ".sit") || checkExtension(directoryContents[currentItemIndex].filename, ".hqx") || checkExtension(directoryContents[currentItemIndex].filename, ".bin");
             switch (openResult) {
                 case ResultFailedOpen:
                     snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Failed to open");
                     snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "image file!");
                     errorMessageLineCount = 2;
                     break;
-                case ResultNotContiguous:
-                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Image file is");
-                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "not contiguous!");
-                    errorMessageLineCount = 2;
+                case ResultTooFragmented:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: %s", isArchive ? "Archive" : "Image file");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "contains more than");
+                    snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "%d fragments!", MAX_IMAGE_FRAGMENTS);
+                    errorMessageLineCount = 3;
                     break;
                 case ResultInvalidTagSize:
                     snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Invalid");
@@ -317,15 +550,52 @@ void handleFileSelection() {
                     errorMessageLineCount = 3;
                     break;
                 case ResultInvalidDiskEncoding:
-                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Invalid");
-                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "disk encoding in");
-                    snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "DC42 header!");
-                    errorMessageLineCount = 3;
+                    // This code means a few different things depending on the emulation mode and image type
+                    // In Sony/Twiggy mode, it means that the disk encoding in the DC42 header is invalid
+                    if (configSettings.emulMode == ModeSonyLisa || configSettings.emulMode == ModeSonyMac || configSettings.emulMode == ModeTwiggy) {
+                        snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Invalid");
+                        snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "disk encoding in");
+                        snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "DC42 header!");
+                        errorMessageLineCount = 3;
+                    } else if (checkExtension(directoryContents[currentItemIndex].filename, ".2mg") || checkExtension(directoryContents[currentItemIndex].filename, ".2img")) {
+                        // In any mode with a 2MG image, it means that the 2MG container is corrupt
+                        snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: 2MG image");
+                        snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "container is");
+                        snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "corrupt!");
+                        errorMessageLineCount = 3;
+                    } else if (configSettings.emulMode == ModeIntDisk3 || configSettings.emulMode == ModeExtDisk3) {
+                        // In Disk /// mode with a WOZ image, it means that something about the WOZ image container is corrupt
+                        if (checkExtension(directoryContents[currentItemIndex].filename, ".woz")) {
+                            snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: WOZ image");
+                            snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "container is");
+                            snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "corrupt!");
+                            errorMessageLineCount = 3;
+                        } else {
+                            // Or with a raw image, it means that the user tried to use a 5-and-3 image in a Disk /// drive, which isn't compatible
+                            snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: 5-and-3 images");
+                            snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "don't work on");
+                            snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "Disk ///!");
+                            errorMessageLineCount = 3;
+                        }
+                    } else if ((configSettings.emulMode == ModeSingleDiskII || configSettings.emulMode == ModeDualDiskII) && checkExtension(directoryContents[currentItemIndex].filename, ".woz")) {
+                        // In Disk II mode with a WOZ image, it means the same thing it meant in Disk /// WOZ mode
+                        snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: WOZ image");
+                        snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "container is");
+                        snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "corrupt!");
+                        errorMessageLineCount = 3;
+                    } else {
+                        // Other modes/formats should never end up here, but just in case, show a generic error message
+                        snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Invalid");
+                        snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "disk encoding!");
+                        errorMessageLineCount = 2;
+                    }
                     break;
                 case ResultInvalidDiskFormat:
+                    // This code either means that the format byte in the DC42 header is invalid if it's a DC42 image
+                    // Or that the disk format type in the 2MG header is invalid if it's a 2MG image
                     snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Invalid");
                     snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "disk format in");
-                    snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "DC42 header!");
+                    snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "%s header!", checkExtension(directoryContents[currentItemIndex].filename, ".2mg") || checkExtension(directoryContents[currentItemIndex].filename, ".2img") ? "2MG" : "DC42");
                     errorMessageLineCount = 3;
                     break;
                 case ResultDARTNotSupported:
@@ -335,7 +605,44 @@ void handleFileSelection() {
                     break;
                 case ResultInvalidImageSize:
                     snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Invalid");
-                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "image size!");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "%s size!", isArchive ? "archive" : "image");
+                    errorMessageLineCount = 2;
+                    break;
+                case ResultBadPartitionMap:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Bad partition");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "map in image!");
+                    errorMessageLineCount = 2;
+                    break;
+                case ResultNoHFSPartition:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: No HFS");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "partition in image!");
+                    errorMessageLineCount = 2;
+                    break;
+                case ResultWozBadHeader:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: Bad WOZ");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "header in image!");
+                    errorMessageLineCount = 2;
+                    break;
+                case ResultWozFluxNotSupported:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: WOZ flux");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "images are not");
+                    snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "supported!");
+                    errorMessageLineCount = 3;
+                    break;
+                case ResultWozWrongDiskType:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: WOZ disk type");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "is not 5.25\"!");
+                    errorMessageLineCount = 2;
+                    break;
+                case ResultWozTrackTooLarge:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: WOZ track");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "data is too large");
+                    snprintf(errorMessageLines[2], sizeof(errorMessageLines[2]), "for emulated drive!");
+                    errorMessageLineCount = 3;
+                    break;
+                case ResultWozBadCRC:
+                    snprintf(errorMessageLines[0], sizeof(errorMessageLines[0]), "Error: WOZ CRC");
+                    snprintf(errorMessageLines[1], sizeof(errorMessageLines[1]), "check failed!");
                     errorMessageLineCount = 2;
                     break;
                 default:
@@ -378,7 +685,74 @@ void buildItemLabel(uint32_t index, char* buffer, uint32_t size) {
         snprintf(buffer, size, "%s", directoryContents[index].filename);
     } else {
         // Files have the drive type after them, like "filename (400K)", "filename (800K)", or "filename (Twiggy)"
-        snprintf(buffer, size, "%s %s", directoryContents[index].filename, directoryContents[index].driveType == Drive400 ? "(400K)" : (directoryContents[index].driveType == Drive800 ? "(800K)" : "(Twiggy)"));
+        // For StuffIt archives, we also want to print a note that this is an archive
+        bool isArchive = checkExtension(directoryContents[index].filename, ".sit") || checkExtension(directoryContents[index].filename, ".hqx") || checkExtension(directoryContents[index].filename, ".bin");
+        if (directoryContents[index].driveType == Drive400) {
+            snprintf(buffer, size, "%s (400K%s)", directoryContents[index].filename, isArchive ? " Archive" : "");
+        } else if (directoryContents[index].driveType == Drive800) {
+            snprintf(buffer, size, "%s (800K%s)", directoryContents[index].filename, isArchive ? " Archive" : "");
+        } else if (directoryContents[index].driveType == DriveTwiggy) {
+            snprintf(buffer, size, "%s (Twiggy)", directoryContents[index].filename);
+        } else if (directoryContents[index].driveType == DriveDCD || directoryContents[index].driveType == DriveSmartPortHD) {
+            // That covers all of the fixed-size media except Disk II, but DCD and SmartPort hard disks can be any size
+            // So for those, print the size with the proper unit of bytes, KB, MB, or GB, like "filename (12MB)"
+            // Start by calculating the size in the proper unit
+            uint32_t byteSize = directoryContents[index].imageSize;
+            char sizeUnit[3]; // The unit string itself
+            if (byteSize < 1024) {
+                // Less than 1K is bytes
+                snprintf(sizeUnit, sizeof(sizeUnit), "B");
+            } else if (byteSize < 1024 * 1024) {
+                byteSize /= 1024;
+                // Between 1K and 1M is KB
+                snprintf(sizeUnit, sizeof(sizeUnit), "KB");
+            } else if (byteSize < 1024 * 1024 * 1024) {
+                byteSize /= (1024 * 1024);
+                // Between 1M and 1G is MB
+                snprintf(sizeUnit, sizeof(sizeUnit), "MB");
+            } else {
+                byteSize /= (1024 * 1024 * 1024);
+                // If you're crazy and use a GB-sized image, then print it in GB
+                snprintf(sizeUnit, sizeof(sizeUnit), "GB");
+            }
+            // Now print the filename and the size with the unit
+            snprintf(buffer, size, "%s (%d%s)", directoryContents[index].filename, (int)byteSize, sizeUnit);
+        } else if (directoryContents[index].driveType == DriveSmartPortFD) {
+            // For SmartPort floppy disks, we know that the size is always 800K, so just print that
+            snprintf(buffer, size, "%s (800K)", directoryContents[index].filename);
+        } else if (directoryContents[index].driveType == DriveDiskII) {
+            if (configSettings.emulMode == ModeSingleDiskII || configSettings.emulMode == ModeDualDiskII) {
+                // If we're in Disk II mode, then could have a WOZ, 2MG, NIB, or a raw image
+                if (checkExtension(directoryContents[index].filename, ".woz")) {
+                    // In the case of WOZ, figuring out the exact disk type/size is a little more complicated, so just print "Disk II WOZ"
+                    snprintf(buffer, size, "%s (Disk II WOZ)", directoryContents[index].filename);
+                } else if (checkExtension(directoryContents[index].filename, ".2mg") || checkExtension(directoryContents[index].filename, ".2img")) {
+                    // 2MG is also complicated, so just print "Disk II 2MG"
+                    snprintf(buffer, size, "%s (Disk II 2MG)", directoryContents[index].filename);
+                } else if (checkExtension(directoryContents[index].filename, ".nib")) {
+                    // NIB doesn't really have a size, so just print "Disk II NIB"
+                    snprintf(buffer, size, "%s (Disk II NIB)", directoryContents[index].filename);
+                } else {
+                    // Otherwise, it's a raw image, so we can just check the size to figure out whether it's 6-and-2 or 5-and-3
+                    if (directoryContents[index].imageSize == DISK_II_6AND2_SIZE) {
+                        snprintf(buffer, size, "%s (Disk II 16-Sect)", directoryContents[index].filename);
+                    } else {
+                        snprintf(buffer, size, "%s (Disk II 13-Sect)", directoryContents[index].filename);
+                    }
+                }
+            } else {
+                // Do the same thing for Disk ///, except here the only valid size is 6-and-2, so we don't need to check for 5-and-3
+                if (checkExtension(directoryContents[index].filename, ".woz")) {
+                    snprintf(buffer, size, "%s (Disk /// WOZ)", directoryContents[index].filename);
+                } else if (checkExtension(directoryContents[index].filename, ".2mg") || checkExtension(directoryContents[index].filename, ".2img")) {
+                    snprintf(buffer, size, "%s (Disk /// 2MG)", directoryContents[index].filename);
+                } else if (checkExtension(directoryContents[index].filename, ".nib")) {
+                    snprintf(buffer, size, "%s (Disk /// NIB)", directoryContents[index].filename);
+                } else {
+                    snprintf(buffer, size, "%s (Disk /// 16-Sect)", directoryContents[index].filename);
+                }
+            }
+        }
     }
 }
 
@@ -390,6 +764,11 @@ void filePickerEnter() {
     selHeld = false;
     selActedUpon = false;
     numMenuEntries = assembleDirectoryContents(); // And assemble the directory of images for the current directory
+    // Also make sure that our currentItemIndex is valid for the current menu, and reset it to 0 if it's not
+    if (currentItemIndex >= numMenuEntries) {
+        currentItemIndex = 0;
+        frameStartIndex = 0; // And reset the frame start index too so that we're at the top of the menu
+    }
 }
 
 // This function gets called periodically while we're on the file picker screen
@@ -432,7 +811,7 @@ void filePickerTick(uint32_t currentTime) {
 
 // This function gets called when a button is pressed while we're on the file picker screen
 void filePickerButtonPress(bool buttonStates[3]) {
-    // If the LEFT button is pressed, then we need to move the selection up one item in the menu
+    // If the PREV button is pressed, then we need to move the selection up one item in the menu
     if (buttonStates[0]) {
         if (currentItemIndex > 0) {
             currentItemIndex--;
@@ -479,7 +858,7 @@ void filePickerButtonPress(bool buttonStates[3]) {
         }
     }
     if (buttonStates[2]) {
-        // If the RIGHT button is pressed, then we need to move the selection down one item in the menu
+        // If the NEXT button is pressed, then we need to move the selection down one item in the menu
         if (currentItemIndex + 1 < numMenuEntries) {
             currentItemIndex++;
         }
@@ -503,7 +882,21 @@ void filePickerDrawScreen() {
     // Center it horizontally to make it look good
     // The string differs depending on the disk emulation mode and drive configuration
     char titleBuffer[32];
-    snprintf(titleBuffer, sizeof(titleBuffer), "Select Image%s", configSettings.emulMode == ModeTwiggy ? (selectedDrive == 0 ? " - Upper" : " - Lower") : "");
+    if (configSettings.emulMode == ModeSonyMac || configSettings.emulMode == ModeSonyLisa) {
+        // Sony just says "Select Image"
+        snprintf(titleBuffer, sizeof(titleBuffer), "Select Image");
+    } else if (configSettings.emulMode == ModeTwiggy) {
+        // Twiggy also specifies the upper or lower drive
+        snprintf(titleBuffer, sizeof(titleBuffer), "Select Image - %s", selectedDrive == 0 ? "Upper" : "Lower");
+    } else if (configSettings.emulMode == ModeDCD || configSettings.emulMode == ModeSmartPortHD || configSettings.emulMode == ModeSmartPortFD 
+        || configSettings.emulMode == ModeSingleDiskII || configSettings.emulMode == ModeDualDiskII || configSettings.emulMode == ModeIntDisk3 || configSettings.emulMode == ModeExtDisk3) {
+        // DCD, SmartPort, and Disk II and /// specify the drive number
+        // For Disk ///, offset all the external drive numbers by 1 since the first external drive is drive 2, not drive 1
+        snprintf(titleBuffer, sizeof(titleBuffer), "Select Image - Drv. %d", (int)(selectedDrive + ((configSettings.emulMode == ModeExtDisk3) ? 2 : 1)));
+    } else {
+        // And this should never happen...
+        snprintf(titleBuffer, sizeof(titleBuffer), "Select Image");
+    }
     OLED.clearBuffer();
     OLED.drawStr(((128 - OLED.getStrWidth(titleBuffer)) / 2), (0 * MENU_ITEM_HEIGHT), titleBuffer);
     // And draw a horizontal line under it to separate it from the menu items

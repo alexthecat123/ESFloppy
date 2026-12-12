@@ -9,6 +9,10 @@
 // The settings menu for the ESFloppy UI
 
 extern ConfigSettings configSettings; // The global configuration settings struct that we use throughout the UI
+ConfigSettings pendingSettings; // And a copy of it that we use to hold any pending changes that the user hasn't actually saved yet
+
+// The rtcStaging struct that we use to stage config settings to RTC memory so that they can be written to NVS on the next boot
+extern RTC_NOINIT_ATTR RTCStaging rtcStaging;
 
 // Let's start by actually creating the menus that we want to show in the settings screen using the structs from uiState.h
 // The top-level menu looks like this:
@@ -21,36 +25,76 @@ Save and Reboot
 Discard and Reboot
 About...
 */
-// The "Emulation Mode..." item opens a Menu_Enum submenu that looks like this:
+// The "Emulation Mode..." item opens a submenu that looks like this:
 /*
 Emulation Mode
 Back...
 Lisa 400K/800K
 Mac 400K/800K
 Twiggy
+...
 */
 // Contrast is a Menu_Numeric that lets you set the OLED contrast from 0 to 255 in increments of 1
 // And screen dim is a Menu_Toggle that just lets you turn the dimming feature on or off
 
 static void popMenu(); // Forward declaration of the popMenu function so that we can use it in the menu items below
 
-static void drawAboutScreen(); // Forward declaration of drawAboutScreen for the menu items below
+// Forward declarations of the About and My Cat screen functions
+static void aboutEnter();
 
+static void aboutTick(uint32_t currentTime);
+
+static void aboutButtonPress(bool buttonStates[3]);
+
+static void aboutDrawScreen();
+
+static void pussEnter();
+
+static void pussTick(uint32_t currentTime);
+
+static void pussButtonPress(bool buttonStates[3]);
+
+static void pussDrawScreen();
+
+// These two Screen structs are used for the About... and My Cat... menu items
+Screen aboutScreen = {
+    aboutEnter, // The function that gets called when we enter the about screen
+    aboutTick, // The function that gets called periodically while we're on the about screen
+    aboutButtonPress, // The function that gets called when a button is pressed while we're on the about screen
+    aboutDrawScreen // The function that gets called to draw the about screen
+};
+
+Screen pussScreen = {
+    pussEnter, // The function that gets called when we enter the puss screen
+    pussTick, // The function that gets called periodically while we're on the puss screen
+    pussButtonPress, // The function that gets called when a button is pressed while we're on the puss screen
+    pussDrawScreen // The function that gets called to draw the puss screen
+};
+
+// Now onto the stuff that's actually useful
 // Start by making all of the MenuItems for the emulation mode submenu
 static const MenuItem emulationModeItems[] = {
     // Our first menu is a Menu_Action that just pops the current menu off the stack and returns to the previous one
     {"Back...", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { popMenu(); }},
     // Each of these is a Menu_Enum that sets the emulMode setting to the appropriate value
-    {"Lisa 400K/800K", Menu_Enum, &configSettings.emulMode, 0, 0, 0, ModeSonyLisa, nullptr, nullptr},
-    {"Mac 400K/800K", Menu_Enum, &configSettings.emulMode, 0, 0, 0, ModeSonyMac, nullptr, nullptr},
-    {"Twiggy", Menu_Enum, &configSettings.emulMode, 0, 0, 0, ModeTwiggy, nullptr, nullptr}
+    // Notice that we point these at pendingSettings.emulMode instead of configSettings.emulMode so we're not changing the actual live setting
+    {"Twiggy", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeTwiggy, nullptr, []() { popMenu(); }, nullptr},
+    {"Lisa 400K/800K", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeSonyLisa, nullptr, []() { popMenu(); }, nullptr},
+    {"Mac 400K/800K", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeSonyMac, nullptr, []() { popMenu(); }, nullptr},
+    {"Hard Disk 20", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeDCD, nullptr, []() { popMenu(); }, nullptr},
+    {"Single Disk ][", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeSingleDiskII, nullptr, []() { popMenu(); }, nullptr},
+    {"Dual Disk ][", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeDualDiskII, nullptr, []() { popMenu(); }, nullptr},
+    {"Internal Disk ///", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeIntDisk3, nullptr, []() { popMenu(); }, nullptr},
+    {"External Disk ///", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeExtDisk3, nullptr, []() { popMenu(); }, nullptr},
+    {"SmartPort HD", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeSmartPortHD, nullptr, []() { popMenu(); }, nullptr},
+    {"UniDisk 3.5\"", Menu_Enum, &pendingSettings.emulMode, 0, 0, 0, ModeSmartPortFD, nullptr, []() { popMenu(); }, nullptr}
 };
 
 // Now make the submenu for emulation mode selection
-static const Menu emulationModeMenu = {
+static Menu emulationModeMenu = {
     "Emulation Mode", // The menu title
     emulationModeItems, // The array of items in the menu
-    4 // The number of items in the menu
+    11 // The number of items in the menu
 };
 
 // Now do all of the MenuItems for the main menu
@@ -59,22 +103,27 @@ static const MenuItem mainMenuItems[] = {
     {"Emulation Mode", Menu_Submenu, nullptr, 0, 0, 0, 0, &emulationModeMenu, nullptr, nullptr},
     // The Menu_Numeric for contrast; fill in the value pointer, min/max values (8/255), and step amount (8)
     // And also make the onChange function set the OLED contrast to the new value whenever it changes
-    {"Contrast", Menu_Numeric, &configSettings.brightness, 8, 255, 8, 0, nullptr, []() { OLED.setContrast(configSettings.brightness); }, nullptr},
+    // Once again, use pendingSettings instead of configSettings so that the change isn't live until the user saves it
+    {"Contrast", Menu_Numeric, &pendingSettings.brightness, 8, 255, 8, 0, nullptr, []() { OLED.setContrast(pendingSettings.brightness); }, nullptr},
     // The Menu_Toggle for screen dimming; just fill in the value pointer
-    {"Screen Dim", Menu_Toggle, &configSettings.dimDisplay, 0, 0, 0, 0, nullptr, nullptr, nullptr},
-    // The Menu_Action for saving and rebooting; all we need is the function, which literally just saves the settings and then reboots
-    {"Save and Reboot", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { initConfig(); writeConfig(configSettings); closeConfig(); ESP.restart(); }},
+    {"Screen Dim", Menu_Toggle, &pendingSettings.dimDisplay, 0, 0, 0, 0, nullptr, nullptr, nullptr},
+    // The Menu_Action for saving and rebooting; all we need is the function, which puts the settings into RTC memory, marks them as valid, and then reboots the ESP32
+    // On the next boot, SDTask will see the magic number and write them to NVS before doing anything else
+    // We write the pendingSettings not configSettings since pendingSettings is the one that actually changed
+    {"Save and Reboot", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { rtcStaging.settings = pendingSettings; rtcStaging.magicNumber = RTC_MAGIC_NUMBER; ESP.restart(); }},
     // A Menu_Action for exiting without saving; it just reboots without doing anything else
     {"Discard and Reboot", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { ESP.restart(); }},
     // And finally an About... item that shows the firmware version
-    {"About...", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { drawAboutScreen(); }}
+    {"About...", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { pushScreen(&aboutScreen); }},
+    // Let's add one more too
+    {"My Cat...", Menu_Action, nullptr, 0, 0, 0, 0, nullptr, nullptr, []() { pushScreen(&pussScreen); }}
 };
 
 // And finally, the main menu itself
 static const Menu mainMenu = {
     "ESFloppy Settings",
     mainMenuItems,
-    6
+    7
 };
 
 static const Menu* currentMenu; // The currently-selected menu
@@ -101,36 +150,35 @@ static void popMenu() {
     }
 }
 
-// Draws the About screen, which shows some general information about ESFloppy like the firmware version
-static void drawAboutScreen() {
-    // For now, the only thing I can think of to put here is the firmware version
-    char buffer[64];
-    snprintf(buffer, sizeof(buffer), "FW Version: %s", FIRMWARE_VERSION);
-    OLED.clearBuffer();
-    // Draw a title and horizontal separator underneath it
-    OLED.drawStr(((128 - OLED.getStrWidth("About ESFloppy")) / 2), 0, "About ESFloppy");
-    OLED.drawHLine(0, MENU_ITEM_HEIGHT, OLED.getDisplayWidth());
-    // Then draw the version string below that
-    OLED.drawStr(((128 - OLED.getStrWidth(buffer)) / 2), MENU_ITEM_HEIGHT * 2, buffer);
-    // And finally, draw a "press SEL to continue" prompt at the bottom of the screen
-    OLED.drawStr(((128 - OLED.getStrWidth("Press SEL...")) / 2), MENU_ITEM_HEIGHT * 7, "Press SEL...");
-    OLED.sendBuffer();
-    while (digitalRead(SEL) == LOW) {
-        vTaskDelay(1); // Wait for the user to release SEL if it's being held
-    }
-    while (digitalRead(SEL) == HIGH) {
-        vTaskDelay(1); // And then wait for them to press it again before continuing
-    }
-}
-
 // This function gets called when we first enter the settings screen
 void settingsEnter() {
     // Start by getting our state in order; the main menu is the current menu
-    currentMenu = &mainMenu;
-    currentItemIndex = 0; // The first item in the menu is selected by default
-    frameStartIndex = 0; // The first item in the menu is visible by default
-    editingItem = false; // And we're not editing anything yet
-    menuStackPointer = 0; // Reset the stack pointer just to be safe, although it should already be 0
+    // We only want to initialize the state when we first enter the settings screen, not ever time we return here from a submenu
+    static bool firstTime = true;
+    if (firstTime) {
+        currentMenu = &mainMenu;
+        currentItemIndex = 0; // The first item in the menu is selected by default
+        frameStartIndex = 0; // The first item in the menu is visible by default
+        editingItem = false; // And we're not editing anything yet
+        menuStackPointer = 0; // Reset the stack pointer just to be safe, although it should already be 0
+
+        // Copy the current configSettings into pendingSettings so that we can make changes to it without affecting the live settings
+        // It's VERY important that we only do this the first time, or else all changes will get lost if the user goes into the My Cat or About screens
+        pendingSettings = configSettings;
+
+        // We're done with the first-time initialization, so set the flag to false so we don't do it again
+        firstTime = false;
+    }
+
+    // Now adjust the number of items that get drawn on the emulation mode submenu based on the state of LISAFPGA_SENSE
+    // If it's low, then we're running on a LisaFPGA board and should only show the Twiggy and Lisa Sony options
+    // If it's high, then we're on a standalone ESFloppy board and should show everything
+    if (digitalRead(LISAFPGA_SENSE) == LOW) {
+        emulationModeMenu.itemCount = 3;
+    } else {
+        emulationModeMenu.itemCount = 11;
+    }
+
     // And finally, mark the whole screen as dirty so that it gets redrawn with the settings menu
     redrawWholeScreen();
 }
@@ -166,7 +214,7 @@ void settingsButtonPress(bool buttonStates[3]) {
                             // If we're entering the emulation mode submenu, then set currentItemIndex to the one that corresponds to the current emulMode setting
                             // This isn't technically necessary, but it's convenient for the user, so might as well do it
                             for (uint32_t i = 0; i < currentMenu->itemCount; i++) {
-                                if ((currentMenu->items[i].type == Menu_Enum) && (currentMenu->items[i].enumValue == configSettings.emulMode)) {
+                                if ((currentMenu->items[i].type == Menu_Enum) && (currentMenu->items[i].enumValue == pendingSettings.emulMode)) {
                                     currentItemIndex = i;
                                     break;
                                 }
@@ -209,10 +257,9 @@ void settingsButtonPress(bool buttonStates[3]) {
             }            
         }
         // Now mark the screen as dirty and in need of a redraw
-        // We don't need to do just a particular region because timing isn't critical here; the emulator isn't running yet
         redrawWholeScreen();
     }
-    // Next up, let's see if the LEFT (AKA the UP) button is being pressed
+    // Next up, let's see if the PREV (AKA the UP) button is being pressed
     if (buttonStates[0]) {
         // If so, then we once again need to do one of two different things
         if (editingItem) {
@@ -241,9 +288,9 @@ void settingsButtonPress(bool buttonStates[3]) {
         }
         redrawWholeScreen();
     }
-    // The final case is when the RIGHT (AKA the DOWN) button is being pressed
+    // The final case is when the NEXT (AKA the DOWN) button is being pressed
     if (buttonStates[2]) {
-        // This is basically the same as the LEFT button case, but in reverse
+        // This is basically the same as the PREV button case, but in reverse
         if (editingItem) {
             // Increment the numeric value of the currently-selected item if we're editing it
             const MenuItem* selectedItem = &currentMenu->items[currentItemIndex];
@@ -297,14 +344,14 @@ void formatItemText(const MenuItem* item, char* buffer, uint32_t bufferSize) {
             // A numeric is the label followed by ": " and the numeric value
             // The value is in brackets if it's being edited and just the plain value otherwise
             if (editingItem && item == &currentMenu->items[currentItemIndex]) {
-                snprintf(buffer, bufferSize, "%s: <%u>", item->label, *(uint32_t*)item->value);
+                snprintf(buffer, bufferSize, "%s: <%d>", item->label, *(int*)item->value);
             } else {
-                snprintf(buffer, bufferSize, "%s: %u", item->label, *(uint32_t*)item->value);
+                snprintf(buffer, bufferSize, "%s: %d", item->label, *(int*)item->value);
             }
             break;
         case Menu_Enum:
-            // An enum is either an empty space or a dot followed by the label depending on whether the enum value matches this item's enumValue
-            snprintf(buffer, bufferSize, "%s %s", (*(uint32_t*)item->value == item->enumValue) ? "*" : " ", item->label);
+            // An enum is either nothing or an arrow, followed by the label depending on whether the enum value matches this item's enumValue
+            snprintf(buffer, bufferSize, "%s%s", (*(int*)item->value == item->enumValue) ? "-> " : "", item->label);
             break;
         case Menu_Action:
             // An action is perhaps the most boring one; it's just the label
@@ -342,5 +389,87 @@ void settingsDrawScreen() {
         } else {
             drawMenuRow(yPosition, buffer, 0, false);
         }
+    }
+}
+
+// This function gets called when we first enter the About screen
+static void aboutEnter() {
+    // The only thing we need to do here is force a redraw of the whole screen so that the About screen gets drawn
+    redrawWholeScreen();
+}
+
+// This function gets called periodically while we're on the About screen
+static void aboutTick(uint32_t currentTime) {
+    // There's nothing to do here at all; this screen is completely static
+}
+
+// This function gets called when a button is pressed while we're on the About screen
+static void aboutButtonPress(bool buttonStates[3]) {
+    // Any SEL press while on this screen should just pop it off the stack and return to the previous screen
+    if (buttonStates[1]) {
+        popScreen();
+    }
+}
+
+// This function is what actually draws the About screen on the OLED
+static void aboutDrawScreen() {
+    // For now, the only thing I can think of to put here is the firmware version
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "FW Version: %s", FIRMWARE_VERSION);
+    OLED.clearBuffer();
+    // Draw a title and horizontal separator underneath it
+    OLED.drawStr(((128 - OLED.getStrWidth("About ESFloppy")) / 2), 0, "About ESFloppy");
+    OLED.drawHLine(0, MENU_ITEM_HEIGHT, OLED.getDisplayWidth());
+    // Then draw the version string below that
+    OLED.drawStr(((128 - OLED.getStrWidth(buffer)) / 2), MENU_ITEM_HEIGHT * 2, buffer);
+    // Next, draw my name and a link to my GitHub
+    OLED.drawStr(((128 - OLED.getStrWidth("Alex Anderson-McLeod")) / 2), MENU_ITEM_HEIGHT * 4, "Alex Anderson-McLeod");
+    OLED.drawStr(((128 - OLED.getStrWidth("GitHub: alexthecat123")) / 2), MENU_ITEM_HEIGHT * 5, "GitHub: alexthecat123");
+    // And finally, draw a "press SEL to continue" prompt at the bottom of the screen
+    OLED.drawStr(((128 - OLED.getStrWidth("Press SEL...")) / 2), MENU_ITEM_HEIGHT * 7, "Press SEL...");
+}
+
+static uint32_t currentPussPicture = 0; // The index of the current picture of Puss that we're showing in the My Cat screen
+
+// This function gets called when we first enter the My Cat screen
+static void pussEnter() {
+    // This is just like aboutEnter, except that we also need to reset the currentPussPicture index to 0 so we start with the first picture
+    redrawWholeScreen();
+    currentPussPicture = 0;
+}
+
+// This function gets called periodically while we're on the My Cat screen
+static void pussTick(uint32_t currentTime) {
+    // As with the About screen, nothing to do here
+}
+
+// This function gets called when a button is pressed while we're on the My Cat screen
+static void pussButtonPress(bool buttonStates[3]) {
+    if (buttonStates[1]) {
+        // If SEL is pressed, then move to the next Puss picture
+        currentPussPicture++;
+        // If we've run out of pictures, then pop the screen off the stack and return to the previous screen
+        if (currentPussPicture >= 8) {
+            popScreen();
+        } else {
+            // Otherwise, redraw the screen with the new picture
+            redrawWholeScreen();
+        }
+    }
+}
+
+// This function is what actually draws the My Cat screen on the OLED
+static void pussDrawScreen() {
+    // Just display the picture that corresponds to the currentPussPicture index
+    // Index 0 is a special case that shows the "Press any button to see my cat!" prompt
+    if (currentPussPicture == 0) {
+        OLED.clearBuffer();
+        // Tell the user what they're about to get into
+        OLED.drawStr(((128 - OLED.getStrWidth("Press SEL to")) / 2), MENU_ITEM_HEIGHT * 2, "Press SEL to");
+        OLED.drawStr(((128 - OLED.getStrWidth("see my cat!")) / 2), MENU_ITEM_HEIGHT * 3, "see my cat!");
+        OLED.drawStr(((128 - OLED.getStrWidth("His name is Puss.")) / 2), MENU_ITEM_HEIGHT * 5, "His name is Puss.");
+    } else {
+        // Otherwise, draw the actual picture
+        drawPussPicture(currentPussPicture - 1);
     }
 }
